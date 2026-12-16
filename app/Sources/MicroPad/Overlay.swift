@@ -79,6 +79,22 @@ struct OverlayView: View {
                 Circle().fill(profile.color.color).frame(width: 12, height: 12)
             }
 
+            if !ctl.pendingAlerts.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Waiting for you").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(ctl.pendingAlerts) { a in
+                        HStack(spacing: 8) {
+                            Circle().fill(a.color.color).frame(width: 10, height: 10)
+                            Text(a.title).lineLimit(1)
+                            Spacer()
+                            Text(a.since, style: .relative).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+            }
+
             PadView(profile: profile, selected: nil, pressed: ctl.pressedKeys,
                     globalKeys: store.globals.markedKeys, globalColor: store.globals.color,
                     overrides: ctl.overlayKey ? [PadLayout.overlayKey: "Key map"] : [:]) { _ in }

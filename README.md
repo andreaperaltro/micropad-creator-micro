@@ -33,7 +33,7 @@ The Creator Micro ships with four layers that you switch by hand, so you always 
   - **A macOS notification banner matches your keywords**, in a color you pick.
   - **Anything else triggers it** through the `micropad://` URL scheme, for example Claude Code hooks, scripts or Shortcuts.
 
-  Alerts that need reading (mail, chat replies) blink three times, then the edge stays lit until you deal with them: open the Gmail tab, let the unread count drop, switch back to the chat app, or press any key. Keys keep their colors, so the edge color tells you where the alert came from.
+  Alerts that need reading (mail, chat replies, permission requests) blink the whole edge three times. After that the **top half of the edge** keeps the alert's color while the **bottom half follows the app in use**; with several alerts waiting, the top half takes turns between their colors. The three small indicator LEDs stay on while anything is waiting, and the key map (bottom-right key) lists what is waiting. An alert is read when you open its Gmail tab, the unread count drops, you switch to that chat app, or you press any key. Which edge LEDs count as "top" is set once with *Set up edge LEDs…* in the menu.
 - **LED controls.** Turn key LEDs and edge LEDs on or off. With edge LEDs off, alerts still flash.
 - **Dark while the Mac sleeps, lamp on demand.** When the Mac or its display goes to sleep, every LED on the pad turns off. Meanwhile the pad is a small lamp: any key switches it on or off, the right knob changes the color (white, then around the color wheel), the left knob the brightness. Clicking the right knob switches to party mode: every key and the edge drift through the colors, and the right knob sets the speed. Nothing is sent to the Mac, so it keeps sleeping, even with the lid closed (the firmware keeps the lamp running while USB is suspended and does not send a wake-up signal). Lights go back to normal when the Mac wakes.
 - **Safe fallback.** If the app isn't running, after 3 seconds the pad goes back to being a normal keyboard with generic Mac shortcuts.
@@ -69,6 +69,7 @@ The Creator Micro ships with four layers that you switch by hand, so you always 
 | Mac → Pad | `0x23` brightness | 0–150 |
 | Mac → Pad | `0x24` indicators | bitmask for the 3 small LEDs |
 | Mac → Pad | `0x25` underglow | r,g,b |
+| Mac → Pad | `0x26` edge LEDs | start, count, then r,g,b per edge LED |
 
 ## Requirements
 
@@ -128,7 +129,7 @@ This adds hooks to `~/.claude/settings.json`. The pad flashes orange when Claude
 ### Flash from anywhere
 
 ```bash
-open -g "micropad://flash?color=d97757&times=0&speed=350"   # blink, then stay lit until a key is pressed
+open -g "micropad://flash?color=d97757&times=0&speed=350&title=Build%20done"   # blink, then wait on the top edge (listed in the key map)
 open -g "micropad://flash?color=10a37f&times=3"              # three blinks
 open -g "micropad://stop"
 ```

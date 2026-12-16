@@ -20,6 +20,7 @@ final class PadDevice {
         static let brightness: UInt8 = 0x23
         static let indicators: UInt8 = 0x24
         static let underglow: UInt8 = 0x25
+        static let edgeLEDs: UInt8 = 0x26
     }
 
     var onConnect: (() -> Void)?
@@ -120,6 +121,16 @@ final class PadDevice {
     }
 
     func setUnderglow(_ c: RGB) { send([Cmd.underglow, c.r, c.g, c.b]) }
+
+    /// One color per edge LED (8 of them).
+    func setEdgeColors(_ colors: [RGB]) {
+        var packet: [UInt8] = [Cmd.edgeLEDs, 0, UInt8(min(colors.count, 9))]
+        for c in colors.prefix(9) { packet += [c.r, c.g, c.b] }
+        send(packet)
+    }
+
+    /// The 3 small LEDs: bit 0, 1, 2.
+    func setIndicators(_ mask: UInt8) { send([Cmd.indicators, mask]) }
 
     func setBrightness(_ value: UInt8) { send([Cmd.brightness, value]) }
 

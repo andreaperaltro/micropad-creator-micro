@@ -26,8 +26,8 @@ def add(event, cmd):
                 return
     entries.append({"hooks": [{"type": "command", "command": cmd}]})
 
-add("Stop", "open -g 'micropad://flash?color=d97757&times=0&speed=350'")
-add("Notification", "open -g 'micropad://flash?color=ffd60a&times=0&speed=150'")
+add("Stop", "open -g 'micropad://flash?color=d97757&times=0&speed=350&title=Claude%20Code%3A%20finished'")
+add("Notification", "open -g 'micropad://flash?color=ffd60a&times=0&speed=150&title=Claude%20Code%3A%20needs%20you'")
 
 with open(path, "w") as f:
     json.dump(data, f, indent=2)

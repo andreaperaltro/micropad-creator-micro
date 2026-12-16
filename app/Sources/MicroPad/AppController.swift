@@ -58,13 +58,23 @@ final class AppController: ObservableObject {
     private var flashColor = RGB.off
     private var flashPhases = 0      // remaining phases; -1 = until a key is pressed
     private var flashOn = false
-    private var holdAfter = false      // stay lit after blinking
-    private var holdColor: RGB?        // pending alert: edge stays lit in this color
-    /// Alert coming from a Chrome tab: keyword and unread count at alert time.
-    private var pendingTab: (keyword: String, count: Int)?
     private var lastTabs: [(title: String, count: Int)] = []
-    /// App whose "until pressed" flash also stops when you switch back to it.
-    private var stickyBundle: String?
+
+    /// Alerts waiting to be read: their color on the top edge LEDs, the 3 small LEDs on,
+    /// and a list in the key map.
+    struct PendingAlert: Identifiable {
+        let id: String
+        let title: String
+        let color: RGB
+        var bundle: String? = nil      // read when you switch to this app
+        var tabKeyword: String? = nil  // read when you open that tab or its unread count drops
+        var tabCount = 0
+        let since = Date()
+    }
+    @Published private(set) var pendingAlerts: [PendingAlert] = []
+    private var alertCycle = 0         // several alerts: the top LEDs take turns
+    private var cycleTimer: Timer?
+    private var calibratingEdge = false
 
     var onStatusChange: (() -> Void)?
 
@@ -139,11 +149,33 @@ final class AppController: ObservableObject {
         tabWatcher.onTick = { [weak self] tabs, active in self?.tabsUpdated(tabs, active: active) }
         tabWatcher.start()
 
+        startLagProbe()
+
         // Accessibility permission may be granted later: re-check periodically.
         Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             let ok = AXIsProcessTrusted()
             if self?.accessibilityOK != ok { self?.accessibilityOK = ok; self?.onStatusChange?() }
         }
+    }
+
+    // MARK: Responsiveness probe
+
+    /// Logs when the main thread (which handles app switches and pad keys) is stuck.
+    private let probeQueue = DispatchQueue(label: "micropad.probe", qos: .utility)
+    private var probeTimer: DispatchSourceTimer?
+
+    private func startLagProbe() {
+        let t = DispatchSource.makeTimerSource(queue: probeQueue)
+        t.schedule(deadline: .now() + 2, repeating: 0.25)
+        t.setEventHandler {
+            let sent = Date()
+            DispatchQueue.main.async {
+                let lag = Date().timeIntervalSince(sent) * 1000
+                if lag > 150 { Log.write(String(format: "MAIN busy %.0f ms", lag)) }
+            }
+        }
+        t.resume()
+        probeTimer = t
     }
 
     // MARK: Active profile
@@ -167,18 +199,104 @@ final class AppController: ObservableObject {
             frontAppName = app?.localizedName ?? ""
             activeProfileID = store.profile(for: frontBundleID).id
         }
-        if let b = stickyBundle, b == app?.bundleIdentifier {
-            stopFlash()
+        if let b = app?.bundleIdentifier {
+            removeAlerts(where: { $0.bundle == b }, "switched to \(b)")
         }
         releaseAllHeld()
+        let t0 = Date()
         pushLights()
+        Log.write(String(format: "LIGHTS %@ sent in %.0f ms · %d alerts pending", shownProfile.name,
+                         Date().timeIntervalSince(t0) * 1000, pendingAlerts.count))
         onStatusChange?()
     }
 
-    /// Edge color when there is no alert.
-    private var restingEdgeColor: RGB {
-        if let h = holdColor { return h }
-        return edgeLEDs ? shownProfile.color.dimmed(0.6) : .off
+    // MARK: Edge LEDs
+
+    static let edgeCount = 8
+
+    /// Edge LEDs on the top half (alerts); the others follow the app. Set with "Set up edge LEDs…".
+    var topEdgeLEDs: Set<Int> {
+        get { Set((UserDefaults.standard.array(forKey: "topEdgeLEDs") as? [Int]) ?? [0, 1, 2, 3]) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: "topEdgeLEDs"); renderEdge() }
+    }
+
+    /// Bottom: the app's color. Top: the pending alert's color (taking turns if there are several).
+    private func renderEdge() {
+        guard connected, !asleep, flashTimer == nil, !calibratingEdge else { return }
+        let appColor = edgeLEDs ? shownProfile.color.dimmed(0.6) : RGB.off
+        var colors = Array(repeating: appColor, count: Self.edgeCount)
+        if !pendingAlerts.isEmpty {
+            let c = pendingAlerts[alertCycle % pendingAlerts.count].color
+            for i in topEdgeLEDs where i < Self.edgeCount { colors[i] = c }
+        }
+        pad.setEdgeColors(colors)
+        pad.setIndicators(pendingAlerts.isEmpty ? 0 : 0b111)
+    }
+
+    /// Lights the edge LEDs one at a time and asks which half each one is on.
+    func setupEdgeLEDs() {
+        guard connected else { return }
+        calibratingEdge = true
+        defer { calibratingEdge = false; renderEdge() }
+        NSApp.activate(ignoringOtherApps: true)
+        var top: Set<Int> = []
+        for i in 0..<Self.edgeCount {
+            var colors = Array(repeating: RGB.off, count: Self.edgeCount)
+            colors[i] = RGB(r: 255, g: 255, b: 255)
+            pad.setEdgeColors(colors)
+            let alert = NSAlert()
+            alert.messageText = "Edge LED \(i + 1) of \(Self.edgeCount)"
+            alert.informativeText = "One LED of the ring around the pad is lit in white. Answer Top if it is along the top side or in a top corner (it will show alerts), Other for the sides and bottom (they follow the app)."
+            alert.addButton(withTitle: "Top")
+            alert.addButton(withTitle: "Other")
+            alert.addButton(withTitle: "Cancel")
+            let answer = alert.runModal()
+            if answer == .alertThirdButtonReturn { return }
+            if answer == .alertFirstButtonReturn { top.insert(i) }
+        }
+        UserDefaults.standard.set(top.sorted(), forKey: "topEdgeLEDs")
+        Log.write("EDGE top LEDs = \(top.sorted())")
+    }
+
+    // MARK: Pending alerts
+
+    private func addAlert(_ a: PendingAlert) {
+        pendingAlerts.removeAll { $0.id == a.id }
+        pendingAlerts.append(a)
+        Log.write("ALERT pending: \(a.title) · \(pendingAlerts.count) waiting")
+        updateCycle()
+        renderEdge()
+    }
+
+    private func removeAlerts(where match: (PendingAlert) -> Bool, _ why: String) {
+        let before = pendingAlerts.count
+        pendingAlerts.removeAll(where: match)
+        guard pendingAlerts.count != before else { return }
+        Log.write("ALERT read (\(why)) · \(pendingAlerts.count) left")
+        updateCycle()
+        renderEdge()
+    }
+
+    func clearAlerts(_ why: String) {
+        flashTimer?.invalidate()
+        flashTimer = nil
+        removeAlerts(where: { _ in true }, why)
+        renderEdge()
+    }
+
+    private func updateCycle() {
+        if pendingAlerts.count > 1 {
+            guard cycleTimer == nil else { return }
+            cycleTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.alertCycle += 1
+                self.renderEdge()
+            }
+        } else {
+            cycleTimer?.invalidate()
+            cycleTimer = nil
+            alertCycle = 0
+        }
     }
 
     // MARK: Sleep
@@ -192,7 +310,6 @@ final class AppController: ObservableObject {
         Log.write("SLEEP (\(why)) — pad LEDs off")
         flashTimer?.invalidate()
         flashTimer = nil
-        holdColor = nil
         overlay.hide()
         releaseAllHeld()
         // The firmware keeps the pad dark; the rest also works with older firmware.
@@ -215,7 +332,7 @@ final class AppController: ObservableObject {
         guard connected, !asleep else { return }
         let p = shownProfile
         pad.setKeyColors((0..<16).map { keyLEDs ? store.globals.ledColor(p, $0) : .off })
-        if flashTimer == nil { pad.setUnderglow(restingEdgeColor) }
+        renderEdge()
     }
 
     // MARK: Pad events
@@ -224,7 +341,9 @@ final class AppController: ObservableObject {
         guard i >= 0 && i < 16 else { return }
         if asleep { return } // while the Mac sleeps the pad is just a lamp (handled by the firmware)
         if down { pressedKeys.insert(i) } else { pressedKeys.remove(i) }
-        if down && (holdColor != nil || (flashTimer != nil && (holdAfter || flashPhases < 0))) { stopFlash() }
+        if down && !(overlayKey && i == PadLayout.overlayKey) && (!pendingAlerts.isEmpty || flashTimer != nil) {
+            clearAlerts("key \(i) pressed")
+        }
 
         if editorIsFront {
             if down { selectedKey = i }
@@ -312,6 +431,7 @@ final class AppController: ObservableObject {
     ///   color: hex (default: active profile color)
     ///   times: how many blinks; 0 = until a key is pressed (default 3)
     ///   speed: milliseconds per phase (default 200)
+    ///   title: name shown in the key map while the alert waits (times=0 only)
     func handleURL(_ url: URL) {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func q(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
@@ -322,12 +442,14 @@ final class AppController: ObservableObject {
             let times = q("times").flatMap(Int.init) ?? 3
             let speed = q("speed").flatMap(Int.init) ?? 200
             if times == 0 {
-                flashUnderglow(color, phases: 6, period: Double(speed) / 1000, hold: true)
+                let title = q("title") ?? "External alert"
+                addAlert(PendingAlert(id: "url:" + title, title: title, color: color))
+                flashUnderglow(color, phases: 6, period: Double(speed) / 1000)
             } else {
                 flashUnderglow(color, phases: times * 2, period: Double(speed) / 1000)
             }
         case "stop":
-            stopFlash()
+            clearAlerts("micropad://stop")
         default:
             break
         }
@@ -381,8 +503,10 @@ final class AppController: ObservableObject {
         Log.write("REPLY ready in \(bundleID)")
         let profile = store.profile(for: bundleID)
         let isFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
-        // If you're already looking at the app, two blinks are enough; otherwise flash until a key is pressed.
-        alertFlash(profile.color, untilPressed: !isFront, bundle: bundleID)
+        // If you're already looking at the app, two blinks are enough; otherwise it waits for you.
+        let alert = isFront ? nil : PendingAlert(id: "reply:" + bundleID, title: "\(profile.name): reply ready",
+                                                 color: profile.color, bundle: bundleID)
+        alertFlash(profile.color, pending: alert)
     }
 
     /// The app is waiting for your permission: fast, continuous blinking in the app's color
@@ -391,12 +515,11 @@ final class AppController: ObservableObject {
         let profile = store.profile(for: bundleID)
         let isFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
         Log.write("FLASH permission #\(profile.color.hex) app=\(bundleID) front=\(isFront)")
-        if isFront {
-            flashUnderglow(profile.color, phases: 6, period: 0.12)
-        } else {
-            flashUnderglow(profile.color, phases: -1, period: 0.18)
-            stickyBundle = bundleID
+        if !isFront {
+            addAlert(PendingAlert(id: "permission:" + bundleID, title: "\(profile.name): waiting for your permission",
+                                  color: profile.color, bundle: bundleID))
         }
+        flashUnderglow(profile.color, phases: isFront ? 6 : 12, period: 0.12)
     }
 
     private func bannerAppeared(_ text: String) {
@@ -404,7 +527,8 @@ final class AppController: ObservableObject {
         if recentBanners.count > 15 { recentBanners.removeLast() }
         Log.write("BANNER \(text) → rule: \(store.alerts.first(where: { $0.matches(text) })?.name ?? "none")")
         if let rule = store.alerts.first(where: { $0.matches(text) }) {
-            alertFlash(rule.color, untilPressed: rule.untilPressed, bundle: nil)
+            let alert = rule.untilPressed ? PendingAlert(id: "banner:" + rule.name, title: rule.name, color: rule.color) : nil
+            alertFlash(rule.color, pending: alert)
         }
     }
 
@@ -415,11 +539,19 @@ final class AppController: ObservableObject {
     }
 
     private func tabIncreased(_ title: String) {
-        bannerAppeared("Tab: " + title)
-        if let rule = store.alerts.first(where: { $0.matches(title) }), rule.untilPressed,
-           let kw = rule.matchedKeyword(title) {
-            pendingTab = (kw, Self.count(title))
+        recentBanners.insert("Tab: " + title, at: 0)
+        if recentBanners.count > 15 { recentBanners.removeLast() }
+        guard let rule = store.alerts.first(where: { $0.matches(title) }) else {
+            Log.write("BANNER Tab: \(title) → rule: none")
+            return
         }
+        Log.write("BANNER Tab: \(title) → rule: \(rule.name)")
+        var alert: PendingAlert?
+        if rule.untilPressed, let kw = rule.matchedKeyword(title) {
+            alert = PendingAlert(id: "tab:" + kw.lowercased(), title: rule.name, color: rule.color,
+                                 tabKeyword: kw, tabCount: Self.count(title))
+        }
+        alertFlash(rule.color, pending: alert)
     }
 
     private static func count(_ title: String) -> Int { TabTitleWatcher.count(in: title) }
@@ -427,32 +559,28 @@ final class AppController: ObservableObject {
     /// The alert clears when you open that tab or the unread count drops.
     private func tabsUpdated(_ tabs: [(title: String, count: Int)], active: String?) {
         lastTabs = tabs
-        guard let p = pendingTab else { return }
-        if let active, active.localizedCaseInsensitiveContains(p.keyword) {
-            Log.write("ALERT read: tab \(p.keyword) opened")
-            stopFlash()
-        } else if totalCount(p.keyword, in: tabs) < p.count {
-            Log.write("ALERT read: unread \(p.keyword) dropped")
-            stopFlash()
-        }
+        removeAlerts(where: { a in
+            guard let kw = a.tabKeyword else { return false }
+            if let active, active.localizedCaseInsensitiveContains(kw) { return true }
+            return self.totalCount(kw, in: tabs) < a.tabCount
+        }, "tab opened or unread count dropped")
     }
 
-    func alertFlash(_ color: RGB, untilPressed: Bool, bundle: String?) {
-        // Avoid duplicates (e.g. reply ready + a notification from the same app).
+    /// Alerts to read: 3 blinks of the whole edge, then their color stays on the top LEDs.
+    /// Others: 2 quick blinks.
+    func alertFlash(_ color: RGB, pending: PendingAlert?) {
+        if let pending { addAlert(pending) }
+        // Avoid double blinking (e.g. reply ready + a notification from the same app).
         if let last = lastFlash, last.color == color, Date().timeIntervalSince(last.at) < 4 { return }
         lastFlash = (color, Date())
-        Log.write("FLASH #\(color.hex) untilPressed=\(untilPressed) app=\(bundle ?? "-")")
-        // Alerts to read: 3 blinks, then a steady edge; others: 2 blinks.
-        flashUnderglow(color, phases: untilPressed ? 6 : 4, period: untilPressed ? 0.3 : 0.18, hold: untilPressed)
-        stickyBundle = untilPressed ? bundle : nil
+        Log.write("FLASH #\(color.hex) pending=\(pending?.title ?? "-")")
+        flashUnderglow(color, phases: pending != nil ? 6 : 4, period: pending != nil ? 0.3 : 0.18)
     }
 
     /// Flashes only the edge LEDs; keys keep their profile colors.
-    func flashUnderglow(_ color: RGB, phases: Int, period: TimeInterval, hold: Bool = false) {
+    func flashUnderglow(_ color: RGB, phases: Int, period: TimeInterval) {
         guard !asleep else { return } // the pad stays dark while the Mac sleeps
         flashTimer?.invalidate()
-        holdAfter = hold
-        holdColor = nil
         flashColor = color
         flashPhases = phases
         flashOn = false
@@ -464,14 +592,7 @@ final class AppController: ObservableObject {
 
     private func flashStep() {
         if flashPhases == 0 {
-            if holdAfter {
-                flashTimer?.invalidate()
-                flashTimer = nil
-                holdColor = flashColor
-                pad.setUnderglow(flashColor)
-            } else {
-                stopFlash()
-            }
+            stopFlash()
             return
         }
         flashOn.toggle()
@@ -479,14 +600,11 @@ final class AppController: ObservableObject {
         if flashPhases > 0 { flashPhases -= 1 }
     }
 
+    /// Ends the blinking; pending alerts stay on the top LEDs.
     func stopFlash() {
         flashTimer?.invalidate()
         flashTimer = nil
-        holdColor = nil
-        holdAfter = false
-        pendingTab = nil
-        pad.setUnderglow(restingEdgeColor)
-        stickyBundle = nil
+        renderEdge()
     }
 
     func testFlash() {

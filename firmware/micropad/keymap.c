@@ -24,6 +24,7 @@
 //    0x23 brightness     [1]=0-255
 //    0x24 indicators     [1]=bitmask of the 3 small LEDs
 //    0x25 underglow      [1..3]=r,g,b
+//    0x26 edge LEDs      start, count, then count × (r, g, b): one color per edge LED
 
 #include QMK_KEYBOARD_H
 #include "raw_hid.h"
@@ -51,6 +52,7 @@ enum mp_packets {
     MP_CMD_BRIGHTNESS = 0x23,
     MP_CMD_INDICATORS = 0x24,
     MP_CMD_UNDERGLOW  = 0x25,
+    MP_CMD_EDGE_LEDS  = 0x26,
 };
 
 enum layers { _BASE, _FN };
@@ -317,6 +319,16 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             rgblight_mode_noeeprom(RGBLIGHT_MODE_STATIC_LIGHT);
             rgblight_setrgb(scale(data[1]), scale(data[2]), scale(data[3]));
             break;
+
+        case MP_CMD_EDGE_LEDS: { // e.g. alert color on the top half, app color on the bottom
+            if (dark) break;
+            if (rgblight_get_mode() != RGBLIGHT_MODE_STATIC_LIGHT) rgblight_mode_noeeprom(RGBLIGHT_MODE_STATIC_LIGHT);
+            uint8_t count = data[2] > 9 ? 9 : data[2];
+            for (uint8_t i = 0; i < count; i++) {
+                rgblight_setrgb_at(scale(data[3 + i * 3]), scale(data[4 + i * 3]), scale(data[5 + i * 3]), data[1] + i);
+            }
+            break;
+        }
 #endif
     }
 }
