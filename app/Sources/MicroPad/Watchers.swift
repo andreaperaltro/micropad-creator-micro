@@ -273,6 +273,8 @@ final class ReplyWatcher {
         return Self.permissionWords.contains(where: { l.hasPrefix($0) })
     }
 
+    private var enhancedAsked: Set<String> = []
+
     private func hasStopButton(_ app: AXUIElement, id: String, fullScan: Bool)
         -> (stop: Bool?, done: Bool, asking: Bool) {
         var found = false
@@ -333,11 +335,19 @@ final class ReplyWatcher {
             inputArea[id] = area
         }
 
+        // Some Chromium apps (the newer ChatGPT app) ignore AXManualAccessibility and show an empty
+        // window. Ask again the way screen readers do.
+        if complete && seen.isEmpty && !enhancedAsked.contains(id) {
+            enhancedAsked.insert(id)
+            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            Log.write("REPLY \(id): window looks empty, asking for its content (AXEnhancedUserInterface)")
+        }
+
         // Every 30 s, log the buttons seen, to learn how the Stop button is labeled.
-        let key = "\(found)"
+        let key = "\(id)-\(found)"
         if Date().timeIntervalSince(lastDump[key] ?? .distantPast) > 30 {
             lastDump[key] = Date()
-            Log.write("REPLY buttons seen (stop=\(found), complete=\(complete)): \(seen.joined(separator: " | "))")
+            Log.write("REPLY buttons seen in \(id) (stop=\(found), complete=\(complete)): \(seen.joined(separator: " | "))")
         }
         if found { return (true, false, false) }
         return (complete ? false : nil, done, asking)

@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edge.state = controller.edgeLEDs ? .on : .off
         menu.addItem(edge)
         menu.addItem(item("Set up edge LEDs…", #selector(setupEdge), ""))
+        menu.addItem(item(controller.mailWatcher.isConfigured ? "Gmail alerts: on…" : "Set up Gmail alerts…", #selector(setupMail), ""))
         menu.addItem(.separator())
         let login = item("Launch at login", #selector(toggleLogin), "")
         login.state = controller.launchAtLogin ? .on : .off
@@ -89,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleKeyLEDs() { controller.keyLEDs.toggle() }
     @objc private func toggleEdgeLEDs() { controller.edgeLEDs.toggle() }
     @objc private func setupEdge() { controller.setupEdgeLEDs() }
+    @objc private func setupMail() { controller.setupMail() }
     @objc private func toggleOverlayKey() { controller.overlayKey.toggle() }
     @objc private func toggleLogin() { controller.launchAtLogin.toggle() }
     @objc private func openAccessibility() { controller.requestAccessibility(); controller.openAccessibilitySettings() }

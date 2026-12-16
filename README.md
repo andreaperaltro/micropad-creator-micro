@@ -29,7 +29,7 @@ The Creator Micro ships with four layers that you switch by hand, so you always 
 - **Two encoders.** Separate actions for left/right rotation and click, per profile (brush size, zoom, undo/redo, tab switching…).
 - **Notifications on the edge LEDs.** The underglow flashes in the profile color when:
   - **Claude or ChatGPT finishes a reply.** The app finds the "Stop" button next to the chat input (English or Italian UI) and flashes when it disappears.
-  - **Gmail gets new mail.** The app watches the unread count in the Chrome tab title.
+  - **Gmail gets new mail.** Best: *Set up Gmail alerts…* in the menu connects to Gmail over IMAP with an app password (kept in the macOS Keychain) and checks the inbox every 30 s, Primary only or the whole inbox, without marking anything as read; the alert clears itself when the mail is read anywhere. Without it, the app falls back to the unread count in the Chrome tab title.
   - **A macOS notification banner matches your keywords**, in a color you pick.
   - **Anything else triggers it** through the `micropad://` URL scheme, for example Claude Code hooks, scripts or Shortcuts.
 

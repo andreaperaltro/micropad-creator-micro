@@ -9,6 +9,10 @@ final class AppController: ObservableObject {
     let replyWatcher = ReplyWatcher()
     let notificationWatcher = NotificationWatcher()
     let tabWatcher = TabTitleWatcher()
+    let mailWatcher = MailWatcher()
+    private var mailFirstCheck = true
+    private var mailKnown: Set<Int> = []
+    private var mailNotified: Set<Int> = []
     /// App menus read via Accessibility (bundle ID → groups), used by the shortcut picker.
     @Published var appMenus: [String: [MenuGroup]] = [:]
     @Published var loadingMenus: Set<String> = []
@@ -148,6 +152,8 @@ final class AppController: ObservableObject {
         tabWatcher.onIncrease = { [weak self] title in self?.tabIncreased(title) }
         tabWatcher.onTick = { [weak self] tabs, active in self?.tabsUpdated(tabs, active: active) }
         tabWatcher.start()
+        mailWatcher.onUpdate = { [weak self] mails in self?.mailUpdated(mails) }
+        mailWatcher.start()
 
         startLagProbe()
 
@@ -278,6 +284,7 @@ final class AppController: ObservableObject {
     }
 
     func clearAlerts(_ why: String) {
+        mailNotified = [] // dismissed: the same unread mail won't come back
         flashTimer?.invalidate()
         flashTimer = nil
         removeAlerts(where: { _ in true }, why)
@@ -532,6 +539,96 @@ final class AppController: ObservableObject {
         }
     }
 
+    // MARK: Gmail (IMAP)
+
+    private var mailColor: RGB {
+        store.alerts.first(where: { $0.name.lowercased().contains("gmail") })?.color ?? RGB(hex: "ea4335")!
+    }
+
+    /// Unread mail right now. Mail already unread when MicroPad starts doesn't alert.
+    private func mailUpdated(_ mails: [MailWatcher.Mail]) {
+        let unread = Set(mails.map(\.uid))
+        if mailFirstCheck {
+            mailFirstCheck = false
+            mailKnown = unread
+            Log.write("MAIL \(unread.count) unread at start")
+            return
+        }
+        let new = unread.subtracting(mailKnown)
+        mailKnown.formUnion(unread)
+        mailNotified = mailNotified.intersection(unread).union(new)
+        guard let latest = mails.last(where: { mailNotified.contains($0.uid) }) else {
+            removeAlerts(where: { $0.id == "mail" }, "mail read")
+            return
+        }
+        var title = "Gmail: " + [latest.from, latest.subject].filter { !$0.isEmpty }.joined(separator: " — ")
+        if mailNotified.count > 1 { title += " (+\(mailNotified.count - 1))" }
+        if !new.isEmpty {
+            Log.write("MAIL \(new.count) new · \(mailNotified.count) waiting")
+            alertFlash(mailColor, pending: PendingAlert(id: "mail", title: title, color: mailColor))
+        } else if let i = pendingAlerts.firstIndex(where: { $0.id == "mail" }), pendingAlerts[i].title != title {
+            pendingAlerts[i] = PendingAlert(id: "mail", title: title, color: mailColor)
+        }
+    }
+
+    func setupMail() {
+        let alert = NSAlert()
+        alert.messageText = "Gmail alerts"
+        alert.informativeText = """
+            MicroPad checks your inbox every 30 seconds over IMAP and never marks mail as read. \
+            Use a Google app password (Google Account → Security → App passwords; it needs \
+            2-Step Verification). It is kept in the macOS Keychain.
+            """
+        let email = NSTextField(frame: NSRect(x: 0, y: 60, width: 300, height: 24))
+        email.placeholderString = "you@gmail.com"
+        email.stringValue = mailWatcher.account ?? ""
+        let pass = NSSecureTextField(frame: NSRect(x: 0, y: 30, width: 300, height: 24))
+        pass.placeholderString = mailWatcher.isConfigured ? "App password (leave empty to keep it)" : "App password"
+        let which = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 25))
+        which.addItems(withTitles: ["Primary inbox only", "Whole inbox"])
+        which.selectItem(at: mailWatcher.filter.isEmpty ? 1 : 0)
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 86))
+        for v in [email, pass, which] as [NSView] { box.addSubview(v) }
+        alert.accessoryView = box
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        if mailWatcher.isConfigured { alert.addButton(withTitle: "Turn off") }
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = email
+        let answer = alert.runModal()
+        if answer == .alertThirdButtonReturn {
+            if let a = mailWatcher.account { Keychain.delete(a) }
+            mailWatcher.stop()
+            removeAlerts(where: { $0.id == "mail" }, "Gmail turned off")
+            Log.write("MAIL turned off")
+            return
+        }
+        guard answer == .alertFirstButtonReturn else { return }
+        let account = email.stringValue.trimmingCharacters(in: .whitespaces)
+        let typed = pass.stringValue.replacingOccurrences(of: " ", with: "")
+        let password = typed.isEmpty ? (Keychain.read(account) ?? "") : typed
+        guard !account.isEmpty, !password.isEmpty else { return }
+        mailWatcher.filter = which.indexOfSelectedItem == 0 ? "category:primary" : ""
+        MailWatcher.test(account: account, password: password) { [weak self] error in
+            guard let self else { return }
+            let done = NSAlert()
+            if let error {
+                done.messageText = "Gmail didn't accept the login"
+                done.informativeText = error + "\n\nCheck the address and the app password, and that IMAP is on in Gmail settings."
+                Log.write("MAIL setup failed: \(error)")
+            } else {
+                Keychain.save(password, account: account)
+                self.mailWatcher.account = account
+                self.mailFirstCheck = true
+                self.mailWatcher.start()
+                done.messageText = "Gmail connected"
+                done.informativeText = "New mail will light the top of the edge and show up in the key map."
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            done.runModal()
+        }
+    }
+
     // MARK: Chrome tabs (Gmail…)
 
     private func totalCount(_ keyword: String, in tabs: [(title: String, count: Int)]) -> Int {
@@ -546,6 +643,8 @@ final class AppController: ObservableObject {
             return
         }
         Log.write("BANNER Tab: \(title) → rule: \(rule.name)")
+        // With Gmail connected over IMAP, the tab title is not needed (and is often late).
+        if mailWatcher.isConfigured, rule.name.lowercased().contains("gmail") { return }
         var alert: PendingAlert?
         if rule.untilPressed, let kw = rule.matchedKeyword(title) {
             alert = PendingAlert(id: "tab:" + kw.lowercased(), title: rule.name, color: rule.color,
