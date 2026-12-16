@@ -105,7 +105,7 @@ There's also a prebuilt `firmware/prebuilt/work_louder_micro_micropad.hex`. You 
 
 It builds with `swift build -c release` (build files go to `~/Library/Caches`, not the repo), creates `/Applications/MicroPad.app`, signs it ad hoc and launches it. Your configuration is backed up first.
 
-On first launch, grant **Accessibility** permission (System Settings → Privacy & Security → Accessibility). MicroPad needs it to send shortcuts and read app menus. The app is ad-hoc signed, so every rebuild needs the permission again; the installer resets the old entry so you only have to flip the switch.
+On first launch, grant **Accessibility** permission (System Settings → Privacy & Security → Accessibility; on macOS 27 the list is the one for apps that can bypass system and app protections, and the menu item *Grant Accessibility permission…* opens Privacy & Security with a reminder). MicroPad needs it to send shortcuts and read app menus. The app is ad-hoc signed, so every rebuild needs the permission again; the installer resets the old entry so you only have to flip the switch.
 
 ### 3. (Optional) Claude Code integration
 

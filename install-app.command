@@ -47,4 +47,5 @@ tccutil reset Accessibility io.github.micropad >/dev/null 2>&1 || true
 echo
 echo "Installed in $APP. Launching it."
 echo "macOS will ask for Accessibility permission: turn on the switch next to MicroPad."
+echo "(macOS 27: Privacy & Security → the list of apps that can bypass system and app protections.)"
 open "$APP"

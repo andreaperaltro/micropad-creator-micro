@@ -501,9 +501,24 @@ final class AppController: ObservableObject {
     }
 
     func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+        // macOS 27 moved the old Accessibility list to "Bypass system and app protections";
+        // the old link now opens an unrelated page, so open Privacy & Security and explain.
+        let modern = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+        let link = modern
+            ? "x-apple.systempreferences:com.apple.preference.security"
+            : "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        if let url = URL(string: link) { NSWorkspace.shared.open(url) }
+        guard modern else { return }
+        let alert = NSAlert()
+        alert.messageText = "Allow MicroPad to control the Mac"
+        alert.informativeText = """
+            In Privacy & Security, scroll down and open the list of apps that can bypass system \
+            and app protections (it replaced the Accessibility list in macOS 27). \
+            Turn on MicroPad, or add it with + from the Applications folder.
+            """
+        alert.addButton(withTitle: "OK")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     var launchAtLogin: Bool {
