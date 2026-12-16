@@ -43,9 +43,11 @@ codesign --force --sign - "$APP"
 
 # Each build has a new ad-hoc signature: reset the old permission so macOS asks cleanly.
 tccutil reset Accessibility io.github.micropad >/dev/null 2>&1 || true
+tccutil reset SystemPolicyAllFiles io.github.micropad >/dev/null 2>&1 || true
 
 echo
 echo "Installed in $APP. Launching it."
 echo "macOS will ask for Accessibility permission: turn on the switch next to MicroPad."
 echo "(macOS 27: Privacy & Security → the list of apps that can bypass system and app protections.)"
+echo "For notification alerts, also turn MicroPad on in Privacy & Security → Full Disk Access."
 open "$APP"

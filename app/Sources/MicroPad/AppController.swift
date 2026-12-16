@@ -8,6 +8,7 @@ final class AppController: ObservableObject {
     let store = ProfileStore()
     let replyWatcher = ReplyWatcher()
     let notificationWatcher = NotificationWatcher()
+    let notificationDB = NotificationDB()
     let tabWatcher = TabTitleWatcher()
     let mailWatcher = MailWatcher()
     private var mailFirstCheck = true
@@ -145,7 +146,14 @@ final class AppController: ObservableObject {
 
         replyWatcher.onReply = { [weak self] id in self?.replyReady(id) }
         replyWatcher.onPermission = { [weak self] id in self?.permissionNeeded(id) }
-        notificationWatcher.onBanner = { [weak self] text in self?.bannerAppeared(text) }
+        // Banners on screen are only a fallback: the notification database is complete and works
+        // with Do Not Disturb (and banners can't be read at all on macOS 27).
+        notificationWatcher.onBanner = { [weak self] text in
+            guard let self, !self.notificationDB.readable else { return }
+            self.bannerAppeared(text)
+        }
+        notificationDB.onNote = { [weak self] n in self?.notificationArrived(n) }
+        notificationDB.start()
         updateWatchTargets()
         replyWatcher.start()
         notificationWatcher.start()
@@ -543,17 +551,42 @@ final class AppController: ObservableObject {
         flashUnderglow(profile.color, phases: isFront ? 6 : 12, period: 0.12)
     }
 
-    private func bannerAppeared(_ text: String) {
+    private func notificationArrived(_ n: NotificationDB.Note) {
+        guard n.bundle != Bundle.main.bundleIdentifier else { return }
+        let text = [AppInfo.name(n.bundle), n.title, n.body].filter { !$0.isEmpty }.joined(separator: " · ")
+        bannerAppeared(text, bundle: n.bundle)
+    }
+
+    func openFullDiskAccessSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
+        let alert = NSAlert()
+        alert.messageText = "Let MicroPad read notifications"
+        alert.informativeText = """
+            In Privacy & Security, open Full Disk Access and turn on MicroPad (add it with + from \
+            the Applications folder if it's missing). MicroPad only reads Notification Center's \
+            list of delivered notifications, to light the pad when an app notifies you.
+            """
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
+
+    private func bannerAppeared(_ text: String, bundle: String? = nil) {
         recentBanners.insert(text, at: 0)
         if recentBanners.count > 15 { recentBanners.removeLast() }
         // A chat app (profile watching replies) that sends a notification: same alert as "reply ready".
         let chat = store.profiles.first { p in
-            p.watchReplies && p.bundleIDs.contains { id in
+            guard p.watchReplies else { return false }
+            if let bundle { return p.bundleIDs.contains(bundle) }
+            return p.bundleIDs.contains { id in
                 let name = AppInfo.name(id)
                 return !name.isEmpty && name != id && text.localizedCaseInsensitiveContains(name)
             }
         }
-        let rule = store.alerts.first(where: { $0.matches(text) })
+        var rule = store.alerts.first(where: { $0.matches(text) })
+        // With Gmail connected over IMAP, Gmail's own notifications would only repeat the alert.
+        if mailWatcher.isConfigured, let r = rule, r.name.lowercased().contains("gmail") { rule = nil }
         Log.write("BANNER \(text.prefix(80)) → \(chat.map { "app " + $0.name } ?? rule.map { "rule " + $0.name } ?? "none")")
         if let p = chat, let bundle = p.bundleIDs.first {
             let isFront = NSWorkspace.shared.frontmostApplication.map { p.bundleIDs.contains($0.bundleIdentifier ?? "") } ?? false

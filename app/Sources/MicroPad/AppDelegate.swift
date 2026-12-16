@@ -70,6 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let login = item("Launch at login", #selector(toggleLogin), "")
         login.state = controller.launchAtLogin ? .on : .off
         menu.addItem(login)
+        if !controller.notificationDB.readable {
+            menu.addItem(item("⚠︎ Allow reading notifications…", #selector(openFullDiskAccess), ""))
+        }
         if !controller.accessibilityOK {
             menu.addItem(.separator())
             menu.addItem(item("⚠︎ Grant Accessibility permission…", #selector(openAccessibility), ""))
@@ -91,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleEdgeLEDs() { controller.edgeLEDs.toggle() }
     @objc private func setupEdge() { controller.setupEdgeLEDs() }
     @objc private func setupMail() { controller.setupMail() }
+    @objc private func openFullDiskAccess() { controller.openFullDiskAccessSettings() }
     @objc private func toggleOverlayKey() { controller.overlayKey.toggle() }
     @objc private func toggleLogin() { controller.launchAtLogin.toggle() }
     @objc private func openAccessibility() { controller.requestAccessibility(); controller.openAccessibilitySettings() }

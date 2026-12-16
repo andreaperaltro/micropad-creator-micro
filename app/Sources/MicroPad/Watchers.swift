@@ -388,11 +388,16 @@ final class NotificationWatcher {
         AXUIElementSetMessagingTimeout(app, 0.3)
 
         var current: Set<String> = []
+        var shapes: Set<String> = []
         for window in AX.windows(app) {
             // The full Notification Center panel is tall: skip it, we only want banners.
             if let size = AX.size(window), size.height > 600 { continue }
             for banner in bannerTexts(in: window) { current.insert(banner) }
+            shapes.insert(shape(of: window))
         }
+        // Diagnostics: log each new kind of window, to learn how banners look on this macOS.
+        for sh in shapes.subtracting(seenShapes) { Log.write("NC window: \(sh)") }
+        seenShapes.formUnion(shapes)
 
         let new = current.subtracting(visible)
         visible = current
@@ -403,6 +408,19 @@ final class NotificationWatcher {
         DispatchQueue.main.async {
             for text in new { self.onBanner?(text) }
         }
+    }
+
+    private var seenShapes: Set<String> = []
+
+    private func shape(of window: AXUIElement) -> String {
+        var subroles: [String] = []
+        AX.walk([window], limit: 200, deadline: Date().addingTimeInterval(0.2)) { el in
+            let r = (AX.string(el, kAXRoleAttribute as String) ?? "") + "/" + (AX.string(el, kAXSubroleAttribute as String) ?? "")
+            if !subroles.contains(r) && subroles.count < 12 { subroles.append(r) }
+            return false
+        }
+        let size = AX.size(window).map { "\(Int($0.width))x\(Int($0.height))" } ?? "?"
+        return "\(size) \(subroles.joined(separator: ","))"
     }
 
     /// One text per banner: groups with a notification subrole, or the whole window.
