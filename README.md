@@ -35,7 +35,7 @@ The Creator Micro ships with four layers that you switch by hand, so you always 
 
   Alerts that need reading (mail, chat replies) blink three times, then the edge stays lit until you deal with them: open the Gmail tab, let the unread count drop, switch back to the chat app, or press any key. Keys keep their colors, so the edge color tells you where the alert came from.
 - **LED controls.** Turn key LEDs and edge LEDs on or off. With edge LEDs off, alerts still flash.
-- **Dark while the Mac sleeps, lamp on demand.** When the Mac or its display goes to sleep, every LED on the pad turns off. Meanwhile the pad is a small lamp: any key switches it on or off, the right knob changes the color (white, then around the color wheel), the left knob the brightness. Nothing is sent to the Mac, so it keeps sleeping. Lights go back to normal when the Mac wakes.
+- **Dark while the Mac sleeps, lamp on demand.** When the Mac or its display goes to sleep, every LED on the pad turns off. Meanwhile the pad is a small lamp: any key switches it on or off, the right knob changes the color (white, then around the color wheel), the left knob the brightness. Clicking the right knob switches to party mode: every key and the edge drift through the colors, and the right knob sets the speed. Nothing is sent to the Mac, so it keeps sleeping, even with the lid closed (the firmware keeps the lamp running while USB is suspended and does not send a wake-up signal). Lights go back to normal when the Mac wakes.
 - **Safe fallback.** If the app isn't running, after 3 seconds the pad goes back to being a normal keyboard with generic Mac shortcuts.
 
 ## How it works

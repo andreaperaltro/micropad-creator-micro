@@ -115,15 +115,15 @@ static bool    lamp      = false;
 static uint8_t lamp_step = 0;  // 0 = white, 1..16 = colors around the wheel
 static uint8_t lamp_val  = 90; // LED value, up to MP_MAX_BRIGHTNESS
 
-static void lamp_color(uint8_t *r, uint8_t *g, uint8_t *b) {
-    uint8_t v = lamp_val;
-    if (lamp_step == 0) {
-        *r = *g = *b = v;
-        return;
-    }
-    uint16_t h      = (uint16_t)(lamp_step - 1) * 96; // 0..1535 = full wheel
-    uint8_t  up     = (uint16_t)v * (h % 256) / 255;
-    uint8_t  down   = v - up;
+// Party mode (right knob click): every key gets its own color, all drifting round the wheel.
+static bool     party       = false;
+static uint8_t  party_speed = 3;    // 1..8, right knob in party mode
+static uint16_t party_phase = 0;    // 0..1535 = full wheel
+static uint16_t party_timer = 0;
+
+static void wheel(uint16_t h, uint8_t v, uint8_t *r, uint8_t *g, uint8_t *b) {
+    uint8_t up   = (uint16_t)v * (h % 256) / 255;
+    uint8_t down = v - up;
     switch (h / 256) {
         case 0:  *r = v;    *g = up;   *b = 0;    break;
         case 1:  *r = down; *g = v;    *b = 0;    break;
@@ -134,18 +134,80 @@ static void lamp_color(uint8_t *r, uint8_t *g, uint8_t *b) {
     }
 }
 
+static void lamp_color(uint8_t *r, uint8_t *g, uint8_t *b) {
+    if (lamp_step == 0) {
+        *r = *g = *b = lamp_val;
+        return;
+    }
+    wheel((uint16_t)(lamp_step - 1) * 96, lamp_val, r, g, b);
+}
+
+static void lamp_draw_keys(void) {
+    uint8_t r = 0, g = 0, b = 0;
+    if (lamp && party) {
+        for (uint8_t i = 0; i < RGB_MATRIX_LED_COUNT; i++) {
+            wheel((party_phase + i * 192) % 1536, lamp_val, &r, &g, &b);
+            rgb_matrix_set_color(i, r, g, b);
+        }
+        return;
+    }
+    if (lamp) lamp_color(&r, &g, &b);
+    rgb_matrix_set_color_all(r, g, b);
+}
+
+static void lamp_draw_edge(void) {
+#ifdef RGBLIGHT_ENABLE
+    if (!lamp) return;
+    uint8_t r, g, b;
+    if (party) {
+        wheel((party_phase + 768) % 1536, lamp_val, &r, &g, &b);
+    } else {
+        lamp_color(&r, &g, &b);
+    }
+    rgblight_setrgb(r, g, b);
+#endif
+}
+
+// In deep sleep (USB suspended) the normal light task is paused: push the keys directly.
+static void lamp_flush_if_suspended(void) {
+    if (rgb_matrix_get_suspend_state()) {
+        lamp_draw_keys();
+        rgb_matrix_update_pwm_buffers();
+    }
+}
+
 static void lamp_show(void) {
 #ifdef RGBLIGHT_ENABLE
     if (lamp) {
-        uint8_t r, g, b;
-        lamp_color(&r, &g, &b);
         rgblight_enable_noeeprom();
         rgblight_mode_noeeprom(RGBLIGHT_MODE_STATIC_LIGHT);
-        rgblight_setrgb(r, g, b);
     } else {
         rgblight_disable_noeeprom();
     }
 #endif
+    lamp_draw_edge();
+    lamp_flush_if_suspended();
+}
+
+static void party_tick(void) {
+    party_phase = (party_phase + party_speed * 4) % 1536;
+    lamp_draw_edge();
+    lamp_flush_if_suspended();
+}
+
+// A key pressed while the Mac sleeps. Right knob click: party mode on/off; any other key: lamp on/off.
+static void lamp_key(uint8_t k) {
+    if (k == 3) {
+        if (!lamp) {
+            lamp  = true;
+            party = true;
+        } else {
+            party = !party;
+        }
+    } else {
+        lamp = !lamp;
+    }
+    lamp_show();
 }
 
 static void go_dark(void) {
@@ -271,10 +333,7 @@ void housekeeping_task_user(void) {
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
     // Mac asleep: keys only switch the lamp on/off; nothing reaches the Mac.
     if (dark) {
-        if (record->event.pressed) {
-            lamp = !lamp;
-            lamp_show();
-        }
+        if (record->event.pressed) lamp_key(record->event.key.row * MATRIX_COLS + record->event.key.col);
         return false;
     }
     if (!host_active) return true;
@@ -299,6 +358,9 @@ bool encoder_update_user(uint8_t index, bool clockwise) {
     if (dark) {
         if (!lamp) {
             lamp = true;
+        } else if (index == 1 && party) { // right knob in party mode: speed
+            if (clockwise && party_speed < 8) party_speed++;
+            if (!clockwise && party_speed > 1) party_speed--;
         } else if (index == 1) { // right knob: color
             lamp_step = clockwise ? (lamp_step + 1) % 17 : (lamp_step + 16) % 17;
         } else if (clockwise) {  // left knob: brightness
@@ -321,9 +383,11 @@ bool encoder_update_user(uint8_t index, bool clockwise) {
 
 bool rgb_matrix_indicators_user(void) {
     if (dark) {
-        uint8_t r = 0, g = 0, b = 0;
-        if (lamp) lamp_color(&r, &g, &b);
-        rgb_matrix_set_color_all(r, g, b);
+        if (lamp && party && timer_elapsed(party_timer) >= 20) {
+            party_timer = timer_read();
+            party_tick();
+        }
+        lamp_draw_keys();
         return false;
     }
     if (flash_phases > 0) {
@@ -362,4 +426,32 @@ bool rgb_matrix_indicators_user(void) {
 layer_state_t layer_state_set_user(layer_state_t state) {
     if (!host_active) set_indicators(layer_state_cmp(state, _FN) ? 1 : 0);
     return state;
+}
+
+// ---------------------------------------------------------------------------
+// Deep sleep (lid closed: the Mac suspends USB). QMK normally just waits here and
+// wakes the Mac on any key. While the app has put the pad in dark mode we keep the
+// lamp working instead, and the keys do not wake the Mac.
+
+extern bool USB_Device_RemoteWakeupEnabled; // LUFA
+
+void suspend_power_down_user(void) {
+    if (!dark) return;
+    USB_Device_RemoteWakeupEnabled = false;
+
+    static uint16_t was_down = 0;
+    matrix_scan();
+    uint16_t down = 0;
+    for (uint8_t row = 0; row < MATRIX_ROWS; row++) down |= (uint16_t)matrix_get_row(row) << (row * MATRIX_COLS);
+    uint16_t pressed = down & ~was_down;
+    was_down = down;
+    for (uint8_t k = 0; pressed; k++, pressed >>= 1) {
+        if (pressed & 1) {
+            lamp_key(k);
+            break;
+        }
+    }
+
+    encoder_task(); // knobs: color/speed and brightness (see encoder_update_user)
+    if (lamp && party) party_tick(); // one step per suspend loop (~16 ms)
 }
