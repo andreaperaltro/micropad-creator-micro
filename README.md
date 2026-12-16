@@ -30,12 +30,12 @@ The Creator Micro ships with four layers that you switch by hand, so you always 
 - **Notifications on the edge LEDs.** The underglow flashes in the profile color when:
   - **Claude or ChatGPT finishes a reply.** The app finds the "Stop" button next to the chat input (English or Italian UI) and flashes when it disappears.
   - **Gmail gets new mail.** The app watches the unread count in the Chrome tab title.
-  - **Claude or Codex asks for your permission** ("Allow once" / "Deny"): the edge blinks fast and continuously in the app's color until you switch to it or press a key.
   - **A macOS notification banner matches your keywords**, in a color you pick.
   - **Anything else triggers it** through the `micropad://` URL scheme, for example Claude Code hooks, scripts or Shortcuts.
 
   Alerts that need reading (mail, chat replies) blink three times, then the edge stays lit until you deal with them: open the Gmail tab, let the unread count drop, switch back to the chat app, or press any key. Keys keep their colors, so the edge color tells you where the alert came from.
 - **LED controls.** Turn key LEDs and edge LEDs on or off. With edge LEDs off, alerts still flash.
+- **Dark while the Mac sleeps, lamp on demand.** When the Mac or its display goes to sleep, every LED on the pad turns off. Meanwhile the pad is a small lamp: any key switches it on or off, the right knob changes the color (white, then around the color wheel), the left knob the brightness. Nothing is sent to the Mac, so it keeps sleeping. Lights go back to normal when the Mac wakes.
 - **Safe fallback.** If the app isn't running, after 3 seconds the pad goes back to being a normal keyboard with generic Mac shortcuts.
 
 ## How it works
@@ -61,6 +61,8 @@ The Creator Micro ships with four layers that you switch by hand, so you always 
 | Pad → Mac | `0x03` hello | `[1]` protocol version |
 | Mac → Pad | `0x10` ping | heartbeat; the pad answers with hello |
 | Mac → Pad | `0x11` release | the app is quitting, so return to standalone mode now |
+| Mac → Pad | `0x12` sleep | the Mac is going to sleep: all LEDs off, keys and knobs drive a local lamp |
+| Mac → Pad | `0x13` wake | the Mac woke up: LEDs back on |
 | Mac → Pad | `0x20` key colors | `[1]` first index, `[2]` count (≤ 9), then r,g,b per key |
 | Mac → Pad | `0x21` fill | r,g,b for all keys |
 | Mac → Pad | `0x22` flash | r,g,b, times (0 = until a key is pressed), phase length in 10 ms |

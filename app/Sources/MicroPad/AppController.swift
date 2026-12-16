@@ -76,6 +76,8 @@ final class AppController: ObservableObject {
             guard let self else { return }
             self.connected = true
             Log.write("PAD connected")
+            if self.asleep { self.pad.sleep(); return }
+            self.pad.wake() // clears a dark state left over from a sleep
             self.pad.setBrightness(UInt8(self.brightness))
             self.pushLights()
             self.flashUnderglow(self.shownProfile.color, phases: 2, period: 0.3) // hello
@@ -97,6 +99,19 @@ final class AppController: ObservableObject {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
             self?.frontChanged(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+        }
+
+        // Mac or display going to sleep: pad dark. Waking up: lights back.
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                self?.goToSleep(note.name.rawValue)
+            }
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                self?.wakeUp(note.name.rawValue)
+            }
         }
 
         // Every edit shows up on the pad immediately.
@@ -166,8 +181,38 @@ final class AppController: ObservableObject {
         return edgeLEDs ? shownProfile.color.dimmed(0.6) : .off
     }
 
+    // MARK: Sleep
+
+    /// true while the Mac or its display sleeps: the pad stays dark.
+    private(set) var asleep = false
+
+    private func goToSleep(_ why: String) {
+        guard !asleep else { return }
+        asleep = true
+        Log.write("SLEEP (\(why)) — pad LEDs off")
+        flashTimer?.invalidate()
+        flashTimer = nil
+        holdColor = nil
+        overlay.hide()
+        releaseAllHeld()
+        // The firmware keeps the pad dark; the rest also works with older firmware.
+        pad.sleep()
+        pad.setKeyColors(Array(repeating: .off, count: 16))
+        pad.setUnderglow(.off)
+        pad.setBrightness(0)
+    }
+
+    private func wakeUp(_ why: String) {
+        guard asleep else { return }
+        asleep = false
+        Log.write("WAKE (\(why)) — pad LEDs on")
+        pad.wake()
+        pad.setBrightness(UInt8(brightness))
+        pushLights()
+    }
+
     func pushLights() {
-        guard connected else { return }
+        guard connected, !asleep else { return }
         let p = shownProfile
         pad.setKeyColors((0..<16).map { keyLEDs ? store.globals.ledColor(p, $0) : .off })
         if flashTimer == nil { pad.setUnderglow(restingEdgeColor) }
@@ -177,6 +222,7 @@ final class AppController: ObservableObject {
 
     private func handleKey(_ i: Int, _ down: Bool) {
         guard i >= 0 && i < 16 else { return }
+        if asleep { return } // while the Mac sleeps the pad is just a lamp (handled by the firmware)
         if down { pressedKeys.insert(i) } else { pressedKeys.remove(i) }
         if down && (holdColor != nil || (flashTimer != nil && (holdAfter || flashPhases < 0))) { stopFlash() }
 
@@ -199,6 +245,7 @@ final class AppController: ObservableObject {
 
     private func handleEncoder(_ e: Int, _ clockwise: Bool) {
         guard e >= 0 && e < 2 else { return }
+        if asleep { return }
         if editorIsFront {
             selectedKey = PadLayout.keyFor(encoder: e)
             return
@@ -402,6 +449,7 @@ final class AppController: ObservableObject {
 
     /// Flashes only the edge LEDs; keys keep their profile colors.
     func flashUnderglow(_ color: RGB, phases: Int, period: TimeInterval, hold: Bool = false) {
+        guard !asleep else { return } // the pad stays dark while the Mac sleeps
         flashTimer?.invalidate()
         holdAfter = hold
         holdColor = nil

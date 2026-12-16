@@ -12,6 +12,8 @@ final class PadDevice {
     enum Cmd {
         static let ping: UInt8 = 0x10
         static let release: UInt8 = 0x11
+        static let sleep: UInt8 = 0x12
+        static let wake: UInt8 = 0x13
         static let keyColors: UInt8 = 0x20
         static let fill: UInt8 = 0x21
         static let flash: UInt8 = 0x22
@@ -128,4 +130,8 @@ final class PadDevice {
 
     /// Call on quit: the pad switches back to its standalone keymap right away.
     func release() { send([Cmd.release]) }
+
+    /// The Mac is going to sleep: LEDs off and kept off by the firmware until a key press or wake.
+    func sleep() { send([Cmd.sleep]) }
+    func wake() { send([Cmd.wake]) }
 }

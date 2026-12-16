@@ -16,6 +16,8 @@
 //  Mac -> Pad
 //    0x10 ping           (heartbeat, the pad answers with hello)
 //    0x11 release        (the app is quitting: go standalone right away)
+//    0x12 sleep          (the Mac is going to sleep: all LEDs off; the pad becomes a small lamp)
+//    0x13 wake           (the Mac woke up: LEDs back on)
 //    0x20 key colors     [1]=first index [2]=count (max 9) then r,g,b per key
 //    0x21 fill           [1..3]=r,g,b for all keys
 //    0x22 flash          [1..3]=r,g,b [4]=times (0 = until a key is pressed) [5]=phase length in 10 ms
@@ -41,6 +43,8 @@ enum mp_packets {
     MP_EVT_HELLO      = 0x03,
     MP_CMD_PING       = 0x10,
     MP_CMD_RELEASE    = 0x11,
+    MP_CMD_SLEEP      = 0x12,
+    MP_CMD_WAKE       = 0x13,
     MP_CMD_KEY_COLORS = 0x20,
     MP_CMD_FILL       = 0x21,
     MP_CMD_FLASH      = 0x22,
@@ -103,6 +107,67 @@ static void set_indicators(uint8_t mask) {
     work_louder_micro_led_3_set((mask & 4) ? 64 : 0);
 }
 
+// Mac asleep: every LED stays off, even after the host timeout, until the Mac wakes.
+// Meanwhile the pad is a small lamp: any key turns it on/off, the right knob changes
+// the color (white first, then around the color wheel), the left knob the brightness.
+static bool    dark      = false;
+static bool    lamp      = false;
+static uint8_t lamp_step = 0;  // 0 = white, 1..16 = colors around the wheel
+static uint8_t lamp_val  = 90; // LED value, up to MP_MAX_BRIGHTNESS
+
+static void lamp_color(uint8_t *r, uint8_t *g, uint8_t *b) {
+    uint8_t v = lamp_val;
+    if (lamp_step == 0) {
+        *r = *g = *b = v;
+        return;
+    }
+    uint16_t h      = (uint16_t)(lamp_step - 1) * 96; // 0..1535 = full wheel
+    uint8_t  up     = (uint16_t)v * (h % 256) / 255;
+    uint8_t  down   = v - up;
+    switch (h / 256) {
+        case 0:  *r = v;    *g = up;   *b = 0;    break;
+        case 1:  *r = down; *g = v;    *b = 0;    break;
+        case 2:  *r = 0;    *g = v;    *b = up;   break;
+        case 3:  *r = 0;    *g = down; *b = v;    break;
+        case 4:  *r = up;   *g = 0;    *b = v;    break;
+        default: *r = v;    *g = 0;    *b = down; break;
+    }
+}
+
+static void lamp_show(void) {
+#ifdef RGBLIGHT_ENABLE
+    if (lamp) {
+        uint8_t r, g, b;
+        lamp_color(&r, &g, &b);
+        rgblight_enable_noeeprom();
+        rgblight_mode_noeeprom(RGBLIGHT_MODE_STATIC_LIGHT);
+        rgblight_setrgb(r, g, b);
+    } else {
+        rgblight_disable_noeeprom();
+    }
+#endif
+}
+
+static void go_dark(void) {
+    dark         = true;
+    lamp         = false;
+    pressed_mask = 0;
+    flash_phases = 0;
+    flash_sticky = false;
+    set_indicators(0);
+    lamp_show();
+}
+
+static void wake_up(void) {
+    if (!dark) return;
+    dark = false;
+    lamp = false;
+#ifdef RGBLIGHT_ENABLE
+    rgblight_enable_noeeprom();
+    if (!host_active) rgblight_reload_from_eeprom();
+#endif
+}
+
 static void enter_host_mode(void) {
     host_active = true;
     clear_keyboard();
@@ -116,7 +181,7 @@ static void leave_host_mode(void) {
     flash_sticky = false;
     set_indicators(0);
 #ifdef RGBLIGHT_ENABLE
-    rgblight_reload_from_eeprom();
+    if (!dark) rgblight_reload_from_eeprom();
 #endif
 }
 
@@ -128,6 +193,14 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
 
     if (data[0] == MP_CMD_RELEASE) {
         if (host_active) leave_host_mode();
+        return;
+    }
+    if (data[0] == MP_CMD_SLEEP) {
+        go_dark();
+        return;
+    }
+    if (data[0] == MP_CMD_WAKE) {
+        wake_up();
         return;
     }
     if (!host_active) enter_host_mode();
@@ -196,6 +269,14 @@ void housekeeping_task_user(void) {
 // Keys and encoders
 
 bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+    // Mac asleep: keys only switch the lamp on/off; nothing reaches the Mac.
+    if (dark) {
+        if (record->event.pressed) {
+            lamp = !lamp;
+            lamp_show();
+        }
+        return false;
+    }
     if (!host_active) return true;
 
     uint8_t k = record->event.key.row * MATRIX_COLS + record->event.key.col;
@@ -215,6 +296,19 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
 }
 
 bool encoder_update_user(uint8_t index, bool clockwise) {
+    if (dark) {
+        if (!lamp) {
+            lamp = true;
+        } else if (index == 1) { // right knob: color
+            lamp_step = clockwise ? (lamp_step + 1) % 17 : (lamp_step + 16) % 17;
+        } else if (clockwise) {  // left knob: brightness
+            lamp_val = lamp_val + 15 > MP_MAX_BRIGHTNESS ? MP_MAX_BRIGHTNESS : lamp_val + 15;
+        } else {
+            lamp_val = lamp_val > 30 ? lamp_val - 15 : 15;
+        }
+        lamp_show();
+        return false;
+    }
     if (host_active) {
         send_packet(MP_EVT_ENCODER, index, clockwise ? 1 : 0);
         return false;
@@ -226,6 +320,12 @@ bool encoder_update_user(uint8_t index, bool clockwise) {
 // Lights
 
 bool rgb_matrix_indicators_user(void) {
+    if (dark) {
+        uint8_t r = 0, g = 0, b = 0;
+        if (lamp) lamp_color(&r, &g, &b);
+        rgb_matrix_set_color_all(r, g, b);
+        return false;
+    }
     if (flash_phases > 0) {
         if (timer_elapsed32(flash_timer) >= flash_period) {
             flash_timer = timer_read32();
