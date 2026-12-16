@@ -226,14 +226,22 @@ final class AppController: ObservableObject {
         set { UserDefaults.standard.set(newValue.sorted(), forKey: "topEdgeLEDs"); renderEdge() }
     }
 
-    /// Bottom: the app's color. Top: the pending alert's color (taking turns if there are several).
+    /// Bottom: the app's color. Top: the pending alerts. One alert fills all the top LEDs; with two,
+    /// the left LEDs show the first and the right ones the second; with more alerts than top LEDs
+    /// they take turns.
     private func renderEdge() {
         guard connected, !asleep, flashTimer == nil, !calibratingEdge else { return }
         let appColor = edgeLEDs ? shownProfile.color.dimmed(0.6) : RGB.off
         var colors = Array(repeating: appColor, count: Self.edgeCount)
-        if !pendingAlerts.isEmpty {
-            let c = pendingAlerts[alertCycle % pendingAlerts.count].color
-            for i in topEdgeLEDs where i < Self.edgeCount { colors[i] = c }
+        let top = topEdgeLEDs.filter { $0 < Self.edgeCount }.sorted() // left → right along the top
+        let n = pendingAlerts.count
+        if n > 0, !top.isEmpty {
+            let shown = min(n, top.count)
+            let offset = n > top.count ? alertCycle : 0
+            for (j, led) in top.enumerated() {
+                let slot = j * shown / top.count
+                colors[led] = pendingAlerts[(slot + offset) % n].color
+            }
         }
         pad.setEdgeColors(colors)
         pad.setIndicators(pendingAlerts.isEmpty ? 0 : 0b111)
@@ -262,6 +270,12 @@ final class AppController: ObservableObject {
         }
         UserDefaults.standard.set(top.sorted(), forKey: "topEdgeLEDs")
         Log.write("EDGE top LEDs = \(top.sorted())")
+        // Show the result: the alert LEDs in white, the rest off.
+        pad.setEdgeColors((0..<Self.edgeCount).map { top.contains($0) ? RGB(r: 255, g: 255, b: 255) : .off })
+        let check = NSAlert()
+        check.messageText = "Alert LEDs"
+        check.informativeText = "The LEDs lit now will show alerts (\(top.count) of them). If it's not right, run the setup again."
+        check.runModal()
     }
 
     // MARK: Pending alerts
@@ -292,7 +306,7 @@ final class AppController: ObservableObject {
     }
 
     private func updateCycle() {
-        if pendingAlerts.count > 1 {
+        if pendingAlerts.count > topEdgeLEDs.count {
             guard cycleTimer == nil else { return }
             cycleTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
                 guard let self else { return }
@@ -532,9 +546,23 @@ final class AppController: ObservableObject {
     private func bannerAppeared(_ text: String) {
         recentBanners.insert(text, at: 0)
         if recentBanners.count > 15 { recentBanners.removeLast() }
-        Log.write("BANNER \(text) → rule: \(store.alerts.first(where: { $0.matches(text) })?.name ?? "none")")
-        if let rule = store.alerts.first(where: { $0.matches(text) }) {
-            let alert = rule.untilPressed ? PendingAlert(id: "banner:" + rule.name, title: rule.name, color: rule.color) : nil
+        // A chat app (profile watching replies) that sends a notification: same alert as "reply ready".
+        let chat = store.profiles.first { p in
+            p.watchReplies && p.bundleIDs.contains { id in
+                let name = AppInfo.name(id)
+                return !name.isEmpty && name != id && text.localizedCaseInsensitiveContains(name)
+            }
+        }
+        let rule = store.alerts.first(where: { $0.matches(text) })
+        Log.write("BANNER \(text.prefix(80)) → \(chat.map { "app " + $0.name } ?? rule.map { "rule " + $0.name } ?? "none")")
+        if let p = chat, let bundle = p.bundleIDs.first {
+            let isFront = NSWorkspace.shared.frontmostApplication.map { p.bundleIDs.contains($0.bundleIdentifier ?? "") } ?? false
+            let alert = isFront ? nil : PendingAlert(id: "reply:" + bundle, title: "\(p.name): \(Self.bannerSummary(text))",
+                                                     color: p.color, bundle: bundle)
+            alertFlash(p.color, pending: alert)
+        } else if let rule {
+            let alert = rule.untilPressed ? PendingAlert(id: "banner:" + rule.name, title: "\(rule.name): \(Self.bannerSummary(text))",
+                                                         color: rule.color) : nil
             alertFlash(rule.color, pending: alert)
         }
     }
@@ -627,6 +655,13 @@ final class AppController: ObservableObject {
             NSApp.activate(ignoringOtherApps: true)
             done.runModal()
         }
+    }
+
+    /// The banner's text without the app name, shortened for the key map.
+    private static func bannerSummary(_ text: String) -> String {
+        let parts = text.components(separatedBy: " · ")
+        let body = parts.count > 1 ? parts.dropFirst().joined(separator: " · ") : text
+        return body.count > 60 ? String(body.prefix(60)) + "…" : body
     }
 
     // MARK: Chrome tabs (Gmail…)

@@ -145,7 +145,13 @@ final class ReplyWatcher {
     /// Last time a check could actually see the app (Stop present or surely absent).
     private var lastConclusive: [String: Date] = [:]
 
+    /// When each chat app was last in front: for a while after you leave it, it's still checked
+    /// closely, so a reply you sent just before switching away is still noticed.
+    private var lastFront: [String: Date] = [:]
+    static let afterLeaving: TimeInterval = 20
+
     private func tick(_ running: [(String, pid_t)], front: String?) {
+        if let front { lastFront[front] = Date() }
         guard AXIsProcessTrusted() else { return }
         let runningIDs = Set(running.map { $0.0 })
         for id in generating.keys where !runningIDs.contains(id) {
@@ -158,7 +164,8 @@ final class ReplyWatcher {
 
         for (id, pid) in running {
             // Apps that are writing are checked every tick, the others every 1.5 s.
-            guard generating[id] == true || slowTick else { continue }
+            let justLeft = Date().timeIntervalSince(lastFront[id] ?? .distantPast) < Self.afterLeaving
+            guard generating[id] == true || justLeft || slowTick else { continue }
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.3)
             // Electron apps (like Claude) only expose web content when asked to.
@@ -167,7 +174,7 @@ final class ReplyWatcher {
             // A reply can only start after you write in the app, so the expensive full-window scan
             // is needed only for the app in front or one that's already writing; for the others a
             // quick look at the area around the chat input (if known) is enough.
-            let fullScan = front == id || generating[id] == true
+            let fullScan = front == id || generating[id] == true || justLeft
             if !fullScan && inputArea[id] == nil { continue }
             let wasVisibleAt = lastConclusive[id] ?? .distantPast
             let scan = hasStopButton(app, id: id, fullScan: fullScan)
@@ -406,8 +413,9 @@ final class NotificationWatcher {
             if subrole.contains("Notification") { banners.append(el) }
             return false
         }
-        let roots = banners.isEmpty ? [window] : banners
-        return roots.map(text(of:)).filter { !$0.isEmpty }
+        // Desktop widgets (weather, reminders) live in the same process but are not banners: skip
+        // windows without a notification element.
+        return banners.map(text(of:)).filter { !$0.isEmpty }
     }
 
     private func text(of root: AXUIElement) -> String {
