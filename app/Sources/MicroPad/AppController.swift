@@ -41,6 +41,11 @@ final class AppController: ObservableObject {
     @Published var overlayKey: Bool = UserDefaults.standard.object(forKey: "overlayKey") as? Bool ?? true {
         didSet { UserDefaults.standard.set(overlayKey, forKey: "overlayKey"); onStatusChange?() }
     }
+    /// Any pad key also dismisses the waiting alerts. Off: they go away only when read
+    /// (or with "Dismiss alerts" in the menu).
+    @Published var keyClearsAlerts: Bool = UserDefaults.standard.object(forKey: "keyClearsAlerts") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(keyClearsAlerts, forKey: "keyClearsAlerts"); onStatusChange?() }
+    }
     let overlay = OverlayController()
     private var overlayDownAt = Date.distantPast
     private var overlaySticky = false
@@ -75,6 +80,8 @@ final class AppController: ObservableObject {
         var tabKeyword: String? = nil  // read when you open that tab or its unread count drops
         var tabCount = 0
         let since = Date()
+        /// For the log: the kind of alert, without names or subjects.
+        var logName: String { Log.detailed ? title : id }
     }
     @Published private(set) var pendingAlerts: [PendingAlert] = []
     private var alertCycle = 0         // several alerts: the top LEDs take turns
@@ -91,12 +98,17 @@ final class AppController: ObservableObject {
             guard let self else { return }
             self.connected = true
             Log.write("PAD connected")
-            if self.asleep { self.pad.sleep(); return }
+            if self.asleep { self.pad.sleep(); self.onStatusChange?(); return }
             self.pad.wake() // clears a dark state left over from a sleep
             self.pad.setBrightness(UInt8(self.brightness))
             self.pushLights()
             self.flashUnderglow(self.shownProfile.color, phases: 2, period: 0.3) // hello
             self.onStatusChange?()
+        }
+        pad.onResume = { [weak self] in
+            guard let self, !self.asleep else { return }
+            self.pad.setBrightness(UInt8(self.brightness))
+            self.pushLights()
         }
         pad.onDisconnect = { [weak self] in
             self?.connected = false
@@ -153,6 +165,8 @@ final class AppController: ObservableObject {
             self.bannerAppeared(text)
         }
         notificationDB.onNote = { [weak self] n in self?.notificationArrived(n) }
+        notificationDB.onReadableChange = { [weak self] in self?.onStatusChange?() }
+        notificationWatcher.isNeeded = { [weak self] in !(self?.notificationDB.readable ?? false) }
         notificationDB.start()
         updateWatchTargets()
         replyWatcher.start()
@@ -257,7 +271,9 @@ final class AppController: ObservableObject {
 
     /// Lights the edge LEDs one at a time and asks which half each one is on.
     func setupEdgeLEDs() {
-        guard connected else { return }
+        guard connected, !asleep else { return }
+        flashTimer?.invalidate()
+        flashTimer = nil
         calibratingEdge = true
         defer { calibratingEdge = false; renderEdge() }
         NSApp.activate(ignoringOtherApps: true)
@@ -291,9 +307,10 @@ final class AppController: ObservableObject {
     private func addAlert(_ a: PendingAlert) {
         pendingAlerts.removeAll { $0.id == a.id }
         pendingAlerts.append(a)
-        Log.write("ALERT pending: \(a.title) · \(pendingAlerts.count) waiting")
+        Log.write("ALERT pending: \(a.logName) · \(pendingAlerts.count) waiting")
         updateCycle()
         renderEdge()
+        onStatusChange?()
     }
 
     private func removeAlerts(where match: (PendingAlert) -> Bool, _ why: String) {
@@ -303,6 +320,7 @@ final class AppController: ObservableObject {
         Log.write("ALERT read (\(why)) · \(pendingAlerts.count) left")
         updateCycle()
         renderEdge()
+        onStatusChange?()
     }
 
     func clearAlerts(_ why: String) {
@@ -316,7 +334,7 @@ final class AppController: ObservableObject {
     private func updateCycle() {
         if pendingAlerts.count > topEdgeLEDs.count {
             guard cycleTimer == nil else { return }
-            cycleTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            cycleTimer = Timer.common(every: 1.5) { [weak self] _ in
                 guard let self else { return }
                 self.alertCycle += 1
                 self.renderEdge()
@@ -355,6 +373,15 @@ final class AppController: ObservableObject {
         pad.wake()
         pad.setBrightness(UInt8(brightness))
         pushLights()
+        mailWatcher.reconnect()
+    }
+
+    /// Before quitting: no key left pressed, and a pad that works on its own (not stuck dark).
+    func shutDown() {
+        releaseAllHeld()
+        KeySender.flush()
+        pad.wake()
+        pad.release()
     }
 
     func pushLights() {
@@ -370,7 +397,7 @@ final class AppController: ObservableObject {
         guard i >= 0 && i < 16 else { return }
         if asleep { return } // while the Mac sleeps the pad is just a lamp (handled by the firmware)
         if down { pressedKeys.insert(i) } else { pressedKeys.remove(i) }
-        if down && !(overlayKey && i == PadLayout.overlayKey) && (!pendingAlerts.isEmpty || flashTimer != nil) {
+        if down && keyClearsAlerts && !(overlayKey && i == PadLayout.overlayKey) && (!pendingAlerts.isEmpty || flashTimer != nil) {
             clearAlerts("key \(i) pressed")
         }
 
@@ -587,15 +614,20 @@ final class AppController: ObservableObject {
         var rule = store.alerts.first(where: { $0.matches(text) })
         // With Gmail connected over IMAP, Gmail's own notifications would only repeat the alert.
         if mailWatcher.isConfigured, let r = rule, r.name.lowercased().contains("gmail") { rule = nil }
-        Log.write("BANNER \(text.prefix(80)) → \(chat.map { "app " + $0.name } ?? rule.map { "rule " + $0.name } ?? "none")")
+        Log.write("BANNER \(bundle ?? "on screen") \(Log.private(String(text.prefix(80)))) → \(chat.map { "app " + $0.name } ?? rule.map { "rule " + $0.name } ?? "none")")
         if let p = chat, let bundle = p.bundleIDs.first {
             let isFront = NSWorkspace.shared.frontmostApplication.map { p.bundleIDs.contains($0.bundleIdentifier ?? "") } ?? false
             let alert = isFront ? nil : PendingAlert(id: "reply:" + bundle, title: "\(p.name): \(Self.bannerSummary(text))",
                                                      color: p.color, bundle: bundle)
             alertFlash(p.color, pending: alert)
         } else if let rule {
-            let alert = rule.untilPressed ? PendingAlert(id: "banner:" + rule.name, title: "\(rule.name): \(Self.bannerSummary(text))",
-                                                         color: rule.color) : nil
+            // Read when you open the app it came from. If you're already in that app, two blinks are
+            // enough; except for Chrome, where the notification can come from any tab.
+            let inFront = bundle != nil && bundle == frontBundleID && !editorIsFront && !tabWatcher.bundleIDs.contains(bundle!)
+            let alert = rule.untilPressed && !inFront
+                ? PendingAlert(id: "banner:" + rule.name, title: "\(rule.name): \(Self.bannerSummary(text))",
+                               color: rule.color, bundle: bundle)
+                : nil
             alertFlash(rule.color, pending: alert)
         }
     }
@@ -636,7 +668,7 @@ final class AppController: ObservableObject {
         let alert = NSAlert()
         alert.messageText = "Gmail alerts"
         alert.informativeText = """
-            MicroPad checks your inbox every 30 seconds over IMAP and never marks mail as read. \
+            MicroPad watches your inbox over IMAP and never marks mail as read. \
             Use a Google app password (Google Account → Security → App passwords; it needs \
             2-Step Verification). It is kept in the macOS Keychain.
             """
@@ -658,10 +690,11 @@ final class AppController: ObservableObject {
         alert.window.initialFirstResponder = email
         let answer = alert.runModal()
         if answer == .alertThirdButtonReturn {
-            if let a = mailWatcher.account { Keychain.delete(a) }
-            mailWatcher.stop()
+            mailWatcher.disable()
+            mailNotified = []
             removeAlerts(where: { $0.id == "mail" }, "Gmail turned off")
             Log.write("MAIL turned off")
+            onStatusChange?()
             return
         }
         guard answer == .alertFirstButtonReturn else { return }
@@ -678,10 +711,9 @@ final class AppController: ObservableObject {
                 done.informativeText = error + "\n\nCheck the address and the app password, and that IMAP is on in Gmail settings."
                 Log.write("MAIL setup failed: \(error)")
             } else {
-                Keychain.save(password, account: account)
-                self.mailWatcher.account = account
                 self.mailFirstCheck = true
-                self.mailWatcher.start()
+                self.mailWatcher.enable(account: account, password: password)
+                self.onStatusChange?()
                 done.messageText = "Gmail connected"
                 done.informativeText = "New mail will light the top of the edge and show up in the key map."
             }
@@ -707,10 +739,10 @@ final class AppController: ObservableObject {
         recentBanners.insert("Tab: " + title, at: 0)
         if recentBanners.count > 15 { recentBanners.removeLast() }
         guard let rule = store.alerts.first(where: { $0.matches(title) }) else {
-            Log.write("BANNER Tab: \(title) → rule: none")
+            Log.write("BANNER Tab: \(Log.private(title)) → rule: none")
             return
         }
-        Log.write("BANNER Tab: \(title) → rule: \(rule.name)")
+        Log.write("BANNER Tab: \(Log.private(title)) → rule: \(rule.name)")
         // With Gmail connected over IMAP, the tab title is not needed (and is often late).
         if mailWatcher.isConfigured, rule.name.lowercased().contains("gmail") { return }
         var alert: PendingAlert?
@@ -740,18 +772,18 @@ final class AppController: ObservableObject {
         // Avoid double blinking (e.g. reply ready + a notification from the same app).
         if let last = lastFlash, last.color == color, Date().timeIntervalSince(last.at) < 4 { return }
         lastFlash = (color, Date())
-        Log.write("FLASH #\(color.hex) pending=\(pending?.title ?? "-")")
+        Log.write("FLASH #\(color.hex) pending=\(pending?.logName ?? "-")")
         flashUnderglow(color, phases: pending != nil ? 6 : 4, period: pending != nil ? 0.3 : 0.18)
     }
 
     /// Flashes only the edge LEDs; keys keep their profile colors.
     func flashUnderglow(_ color: RGB, phases: Int, period: TimeInterval) {
-        guard !asleep else { return } // the pad stays dark while the Mac sleeps
+        guard !asleep, !calibratingEdge else { return } // the pad stays dark while the Mac sleeps
         flashTimer?.invalidate()
         flashColor = color
         flashPhases = phases
         flashOn = false
-        flashTimer = Timer.scheduledTimer(withTimeInterval: max(period, 0.05), repeats: true) { [weak self] _ in
+        flashTimer = Timer.common(every: max(period, 0.05)) { [weak self] _ in
             self?.flashStep()
         }
         flashStep()

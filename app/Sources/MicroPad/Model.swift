@@ -258,6 +258,22 @@ struct AlertRule: Codable, Hashable, Identifiable {
     var untilPressed: Bool = true
     var enabled: Bool = true
 
+    init(name: String, keywords: String, color: RGB, untilPressed: Bool = true, enabled: Bool = true) {
+        self.name = name; self.keywords = keywords; self.color = color
+        self.untilPressed = untilPressed; self.enabled = enabled
+    }
+
+    // Lenient decoding, like profiles.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        keywords = (try? c.decode(String.self, forKey: .keywords)) ?? ""
+        color = (try? c.decode(RGB.self, forKey: .color)) ?? RGB(r: 255, g: 255, b: 255)
+        untilPressed = (try? c.decode(Bool.self, forKey: .untilPressed)) ?? true
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
+    }
+
     var keywordList: [String] {
         keywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }

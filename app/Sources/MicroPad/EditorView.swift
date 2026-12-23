@@ -8,6 +8,7 @@ struct EditorView: View {
     @EnvironmentObject var ctl: AppController
     @EnvironmentObject var store: ProfileStore
     @State private var showAlerts = false
+    @State private var confirmReset = false
 
     var body: some View {
         NavigationSplitView {
@@ -41,6 +42,15 @@ struct EditorView: View {
         .sheet(isPresented: $showAlerts) {
             AlertsView().environmentObject(store).environmentObject(ctl)
         }
+        .alert("Reset to the default profiles?", isPresented: $confirmReset) {
+            Button("Reset", role: .destructive) {
+                store.resetToDefaults()
+                ctl.editingProfileID = store.profiles.first?.id
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This replaces all your profiles and keys. A copy of the current ones is kept in the Backups folder, next to profiles.json.")
+        }
     }
 
     private var sidebarFooter: some View {
@@ -62,7 +72,7 @@ struct EditorView: View {
                     Button("Show profiles in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([ProfileStore.fileURL])
                     }
-                    Button("Reset to default profiles…") { store.resetToDefaults(); ctl.editingProfileID = store.profiles.first?.id }
+                    Button("Reset to default profiles…") { confirmReset = true }
                 } label: { Image(systemName: "gearshape") }
                     .menuStyle(.borderlessButton)
                     .fixedSize()

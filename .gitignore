@@ -3,4 +3,5 @@
 *.xcodeproj/
 log-*.txt
 backup-configurazione/
+config-backup/
 .DS_Store

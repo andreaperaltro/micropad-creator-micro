@@ -28,12 +28,12 @@ The Creator Micro ships with four layers that you switch by hand, so you always 
 - **All-apps keys.** Mark any key, or an encoder's rotation, as "All apps" and its command works in every profile, so you set things like volume or app switching once. All-apps keys are drawn in their own color (with a globe) in the editor and key map; optionally on the pad LEDs too. Turning it off brings back each profile's own command.
 - **Two encoders.** Separate actions for left/right rotation and click, per profile (brush size, zoom, undo/redo, tab switching…).
 - **Notifications on the edge LEDs.** The underglow flashes in the profile color when:
-  - **Claude or ChatGPT finishes a reply.** The app finds the "Stop" button next to the chat input (English or Italian UI) and flashes when it disappears. It keeps a close eye on the app for 20 seconds after you switch away, so a question sent just before switching is still caught. If the chat app's own notifications are on, their banners count too.
-  - **Gmail gets new mail.** Best: *Set up Gmail alerts…* in the menu connects to Gmail over IMAP with an app password (kept in the macOS Keychain) and checks the inbox every 30 s, Primary only or the whole inbox, without marking anything as read; the alert clears itself when the mail is read anywhere. Without it, the app falls back to the unread count in the Chrome tab title.
+  - **Claude or ChatGPT finishes a reply.** The app finds the "Stop" button next to the chat input (English or Italian UI) and flashes as soon as the finished reply shows its own actions (Retry, Read aloud), or after about 7 seconds without the button. It keeps a close eye on the app for 20 seconds after you switch away, so a question sent just before switching is still caught. If the chat app's own notifications are on, their banners count too.
+  - **Gmail gets new mail.** Best: *Set up Gmail alerts…* in the menu connects to Gmail over IMAP with an app password (kept in the macOS Keychain) and keeps one connection open, so new mail shows up within seconds (Primary only or the whole inbox), without marking anything as read; the alert clears itself when the mail is read anywhere. Without it, the app falls back to the unread count in the Chrome tab title.
   - **Any app sends a notification.** MicroPad reads Notification Center's own list of delivered notifications (read-only; needs Full Disk Access), so it also works with Do Not Disturb or a Focus on. Notifications from Claude or ChatGPT count as "reply ready"; for other apps, keyword rules (which can be just the app name, e.g. "WhatsApp") pick the color. Without Full Disk Access it falls back to reading banners on screen, which macOS 27 no longer allows.
   - **Anything else triggers it** through the `micropad://` URL scheme, for example Claude Code hooks, scripts or Shortcuts.
 
-  Alerts that need reading (mail, chat replies, permission requests) blink the whole edge three times. After that the **top half of the edge** keeps the alert's color while the **bottom half follows the app in use**; with two alerts the top-left shows one and the top-right the other, and with more they take turns. The three small indicator LEDs stay on while anything is waiting, and the key map (bottom-right key) lists what is waiting. An alert is read when you open its Gmail tab, the unread count drops, you switch to that chat app, or you press any key. Which edge LEDs count as "top" is set once with *Set up edge LEDs…* in the menu.
+  Alerts that need reading (mail, chat replies, permission requests) blink the whole edge three times. After that the **top half of the edge** keeps the alert's color while the **bottom half follows the app in use**; with two alerts the top-left shows one and the top-right the other, and with more they take turns. The three small indicator LEDs stay on while anything is waiting, and the key map (bottom-right key) lists what is waiting. An alert is read when you open its Gmail tab, the unread count drops, you open the app it came from, or you press any key (this last one can be turned off in the menu, which also has *Dismiss alerts*). Which edge LEDs count as "top" is set once with *Set up edge LEDs…* in the menu.
 - **LED controls.** Turn key LEDs and edge LEDs on or off. With edge LEDs off, alerts still flash.
 - **Dark while the Mac sleeps, lamp on demand.** When the Mac or its display goes to sleep, every LED on the pad turns off. Meanwhile the pad is a small lamp: any key switches it on or off, the right knob changes the color (white, then around the color wheel), the left knob the brightness. Clicking the right knob switches to party mode: every key and the edge drift through the colors, and the right knob sets the speed. Nothing is sent to the Mac, so it keeps sleeping, even with the lid closed (the firmware keeps the lamp running while USB is suspended and does not send a wake-up signal). Lights go back to normal when the Mac wakes.
 - **Safe fallback.** If the app isn't running, after 3 seconds the pad goes back to being a normal keyboard with generic Mac shortcuts.
@@ -104,9 +104,9 @@ There's also a prebuilt `firmware/prebuilt/work_louder_micro_micropad.hex`. You 
 ./install-app.command
 ```
 
-It builds with `swift build -c release` (build files go to `~/Library/Caches`, not the repo), creates `/Applications/MicroPad.app`, signs it ad hoc and launches it. Your configuration is backed up first.
+It builds with `swift build -c release` (build files go to `~/Library/Caches`, not the repo), creates `/Applications/MicroPad.app`, signs it and launches it. Your configuration is backed up first.
 
-On first launch, grant **Accessibility** permission (System Settings → Privacy & Security → Accessibility; on macOS 27 the list is the one for apps that can bypass system and app protections, and the menu item *Grant Accessibility permission…* opens Privacy & Security with a reminder). MicroPad needs it to send shortcuts and read app menus. The app is ad-hoc signed, so every rebuild needs the permission again; the installer resets the old entry so you only have to flip the switch.
+On first launch, grant **Accessibility** permission (System Settings → Privacy & Security → Accessibility; on macOS 27 the list is the one for apps that can bypass system and app protections, and the menu item *Grant Accessibility permission…* opens Privacy & Security with a reminder). MicroPad needs it to send shortcuts and read app menus. macOS ties permissions to the signature, so the installer creates a self-signed certificate once, in your login keychain, and signs every build with it: updates keep the same signature and shouldn't need the permissions again. If the certificate can't be used it falls back to ad-hoc signing, and then every update asks again.
 
 ### 3. (Optional) Claude Code integration
 
@@ -139,7 +139,8 @@ open -g "micropad://stop"
 - `~/Library/Application Support/MicroPad/profiles.json`: profiles, keys, encoders, colors
 - `~/Library/Application Support/MicroPad/alerts.json`: notification rules
 - `~/Library/Application Support/MicroPad/globals.json`: which keys and encoders are set to All apps
-- `~/Library/Logs/MicroPad/micropad.log`: diagnostic log of key presses, actions, reply detection and alerts (capped at about 1 MB)
+- `~/Library/Logs/MicroPad/micropad.log`: diagnostic log of key presses, actions, reply detection and alerts (about 1 MB, plus the previous one). Mail subjects, notification texts and titles are left out unless you turn on *Detailed log* in the menu
+- `~/Library/Application Support/MicroPad/Backups/`: dated copies of the files above, made at launch and before a reset. A file that can't be read is set aside and the newest good copy is used
 
 `profiles.json` and `alerts.json` are plain JSON. Updating the app never overwrites them, and newer versions read files written by older ones.
 
@@ -160,6 +161,9 @@ app/Sources/MicroPad/
   Library.swift          curated shortcut lists per app
   Defaults.swift         default profiles
   Model.swift            data model (profiles, actions, alert rules, pad layout)
+  SafeStore.swift        JSON files with backups and recovery
+  MailWatcher.swift      Gmail unread mail; IMAPConnection.swift is the small IMAP client
+  NotificationDB.swift   notifications delivered to any app
   ProfileStore.swift     JSON persistence (profiles, alerts, all-apps keys)
   EditorView.swift       SwiftUI editor
   AppDelegate.swift      menu bar item, URL handling, windows
@@ -169,9 +173,9 @@ app/Sources/MicroPad/
 ## Known limitations
 
 - **Keyboard layouts:** curated shortcuts use physical key positions, so a few (like `[` `]` for brush size in Photoshop) can differ on non-US layouts. Re-record them in the editor, or pick the command from the app's own shortcut list.
-- **Reply detection:** it relies on the label of the Stop button (for example "Stop response" or "Interrompi la risposta"). If an app changes it, check the diagnostic log, which records the buttons it sees, and add the new label to `stopWords` in `Watchers.swift`.
+- **Reply detection:** it relies on the label of the Stop button (for example "Stop response" or "Interrompi la risposta"). If an app changes it, turn on *Detailed log* in the menu and check the diagnostic log, which then records the buttons it sees, and add the new label to `stopWords` in `Watchers.swift`.
 - **Pressed-key highlight:** in the current firmware a pressed key briefly lights white, even with key LEDs turned off.
-- **Firmware size:** it uses about 93 % of the atmega32u4's flash. `config.h` lists RGB animations you can disable if you need room.
+- **Firmware size:** it uses about 98 % of the atmega32u4's flash. `config.h` lists RGB animations you can disable if you need room.
 - **Firmware variants:** only the QMK-supported atmega32u4 Creator Micro is targeted.
 
 ## Credits

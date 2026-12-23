@@ -5,6 +5,17 @@ import CoreGraphics
 /// Runs actions by synthesizing keyboard, scroll and media key events.
 /// Requires Accessibility permission (System Settings → Privacy & Security).
 enum KeySender {
+    /// Everything is sent from this queue, in order: the pauses between keys don't block the app.
+    private static let queue = DispatchQueue(label: "micropad.keys", qos: .userInteractive)
+
+    static func press(_ a: PadAction) { queue.async { pressNow(a) } }
+    static func release(_ a: PadAction) { queue.async { releaseNow(a) } }
+    static func tap(_ a: PadAction) { queue.async { pressNow(a); usleep(20_000); releaseNow(a) } }
+    static func type(_ text: String) { queue.async { typeNow(text) } }
+    static func scroll(_ a: PadAction) { queue.async { scrollNow(a) } }
+    /// Waits until everything has been sent (before quitting).
+    static func flush() { queue.sync {} }
+
     private static let source = CGEventSource(stateID: .hidSystemState)
 
     private static let modifierKeys: [(NSEvent.ModifierFlags, CGKeyCode, CGEventFlags)] = [
@@ -28,7 +39,7 @@ enum KeySender {
 
     /// Presses (without releasing) a shortcut. Modifiers are pressed as
     /// real keys, so it works in Adobe apps too.
-    static func press(_ a: PadAction) {
+    private static func pressNow(_ a: PadAction) {
         let mods = a.modifierFlags
         var flags: CGEventFlags = []
         for (mod, code, flag) in modifierKeys where mods.contains(mod) {
@@ -41,7 +52,7 @@ enum KeySender {
         post(CGKeyCode(a.keyCode), down: true, flags: flags)
     }
 
-    static func release(_ a: PadAction) {
+    private static func releaseNow(_ a: PadAction) {
         let mods = a.modifierFlags
         var flags = cgFlags(mods)
         post(CGKeyCode(a.keyCode), down: false, flags: flags)
@@ -52,13 +63,7 @@ enum KeySender {
         }
     }
 
-    static func tap(_ a: PadAction) {
-        press(a)
-        usleep(20_000)
-        release(a)
-    }
-
-    static func type(_ text: String) {
+    private static func typeNow(_ text: String) {
         let units = Array(text.utf16)
         var i = 0
         while i < units.count {
@@ -74,7 +79,7 @@ enum KeySender {
         }
     }
 
-    static func scroll(_ a: PadAction) {
+    private static func scrollNow(_ a: PadAction) {
         let lines = Int32(a.amount)
         let e = a.horizontal
             ? CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: 0, wheel2: lines, wheel3: 0)

@@ -14,6 +14,7 @@ final class NotificationDB {
     var onNote: ((Note) -> Void)?
     /// false when macOS doesn't let MicroPad read the database (Full Disk Access is off).
     private(set) var readable = false
+    var onReadableChange: (() -> Void)?
 
     static var path: String {
         NSHomeDirectory() + "/Library/Group Containers/group.com.apple.usernoted/db2/db"
@@ -21,7 +22,6 @@ final class NotificationDB {
 
     private let queue = DispatchQueue(label: "micropad.notifdb", qos: .utility)
     private var timer: DispatchSourceTimer?
-    private var lastID: Int64 = -1
     private var lastProblem: String?
 
     func start() {
@@ -43,46 +43,84 @@ final class NotificationDB {
             if db != nil { sqlite3_close(db) }
             return nil
         }
-        if lastProblem != nil || !readable { Log.write("NOTIFDB reading notifications") }
-        lastProblem = nil
+        if !readable { Log.write("NOTIFDB reading notifications") }
         return db
     }
 
-    private func check() {
-        guard let db = openDB() else { readable = false; return }
-        readable = true
-        defer { sqlite3_close(db) }
+    private struct Key: Hashable { let id: Int64; let bundle: String; let data: Data }
+    private var seen: Set<Key>?
+    private var loggedTables = false
+    private var lastCount = Date.distantPast
 
-        if lastID < 0 { // first time: start after what's already there
-            lastID = scalar(db, "select ifnull(max(rec_id), 0) from record")
-            return
+    private func check() {
+        let db = openDB()
+        if (db != nil) != readable {
+            readable = db != nil
+            DispatchQueue.main.async { self.onReadableChange?() }
         }
+        guard let db else { return }
+        defer { sqlite3_close(db) }
+        logShape(db)
+
+        // The newest records, compared with those already seen. macOS removes notifications and
+        // reuses their numbers, so "number higher than the last one" misses some.
         let sql = """
             select r.rec_id, a.identifier, r.data from record r join app a on a.app_id = r.app_id
-            where r.rec_id > ? order by r.rec_id
+            order by r.rec_id desc limit 60
             """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            let msg = String(cString: sqlite3_errmsg(db))
+            if msg != lastProblem { Log.write("NOTIFDB query failed: \(msg)") }
+            lastProblem = msg
+            return
+        }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, lastID)
+        var current: Set<Key> = []
         var notes: [Note] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            lastID = sqlite3_column_int64(stmt, 0)
             let bundle = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
-            var title = "", body = ""
-            if let bytes = sqlite3_column_blob(stmt, 2) {
-                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 2)))
-                if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                   let req = plist["req"] as? [String: Any] {
-                    title = [req["titl"], req["subt"]].compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: " — ")
-                    body = req["body"] as? String ?? ""
-                }
-            }
-            notes.append(Note(bundle: bundle, title: title, body: body))
+            let data = sqlite3_column_blob(stmt, 2).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(stmt, 2))) } ?? Data()
+            let key = Key(id: sqlite3_column_int64(stmt, 0), bundle: bundle, data: data)
+            current.insert(key)
+            if let seen, !seen.contains(key) { notes.append(Self.note(bundle: bundle, data: data)) }
         }
+        // Older records come back into the first 60 when newer ones are removed: remember them for a while.
+        let all = (seen ?? []).union(current)
+        seen = all.count > 600 ? current : all
         guard !notes.isEmpty else { return }
+        notes.reverse() // oldest first
         for n in notes { Log.write("NOTIFDB from \(n.bundle)") }
         DispatchQueue.main.async { notes.forEach { self.onNote?($0) } }
+    }
+
+    static func note(bundle: String, data: Data) -> Note {
+        var title = "", body = ""
+        if let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+           let req = plist["req"] as? [String: Any] {
+            title = [req["titl"], req["subt"]].compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: " — ")
+            body = req["body"] as? String ?? ""
+        }
+        return Note(bundle: bundle, title: title, body: body)
+    }
+
+    /// Diagnostics: the tables (once) and how many records there are (every 10 minutes).
+    private func logShape(_ db: OpaquePointer) {
+        if !loggedTables {
+            loggedTables = true
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "select sql from sqlite_master where type = 'table'", -1, &stmt, nil) == SQLITE_OK {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let sql = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+                    Log.write("NOTIFDB table: \(sql.replacingOccurrences(of: "\n", with: " ").prefix(300))")
+                }
+            }
+            sqlite3_finalize(stmt)
+        }
+        if Date().timeIntervalSince(lastCount) > 600 {
+            lastCount = Date()
+            Log.write("NOTIFDB \(scalar(db, "select count(*) from record")) records")
+        }
     }
 
     private func scalar(_ db: OpaquePointer, _ sql: String) -> Int64 {

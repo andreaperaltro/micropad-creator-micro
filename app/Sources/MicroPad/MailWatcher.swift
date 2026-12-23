@@ -1,8 +1,8 @@
 import Foundation
-import Network
 import Security
 
-/// Gmail over IMAP: unread mail in the inbox (Primary only by default), checked every 30 seconds.
+/// Gmail over IMAP: unread mail in the inbox (Primary only by default). One connection stays open:
+/// Gmail announces new mail right away (IDLE), and every 30 seconds the unread list is checked again.
 /// Works with Chrome closed, and an alert clears itself when the mail is read on any device.
 /// Needs a Google "app password"; it is kept in the macOS Keychain, never in a file.
 final class MailWatcher {
@@ -16,10 +16,12 @@ final class MailWatcher {
     var onUpdate: (([Mail]) -> Void)?
 
     static let interval: TimeInterval = 30
-    private let queue = DispatchQueue(label: "micropad.mail", qos: .utility)
-    private var timer: DispatchSourceTimer?
-    private var headers: [Int: Mail] = [:]
-    private var lastError: String?
+    private let lock = NSLock()
+    private var session = 0                   // changes on start/stop: an older loop then ends
+    private var connection: IMAPConnection?
+    private var retryNow = DispatchSemaphore(value: 0)
+    private var headers: [Int: Mail] = [:]    // used by the loop only
+    private var password: String?             // read from the Keychain once per launch
 
     var account: String? {
         get { UserDefaults.standard.string(forKey: "mailAccount") }
@@ -30,23 +32,125 @@ final class MailWatcher {
         get { UserDefaults.standard.string(forKey: "mailFilter") ?? "category:primary" }
         set { UserDefaults.standard.set(newValue, forKey: "mailFilter") }
     }
-    var isConfigured: Bool { account.map { Keychain.read($0) != nil } ?? false }
+    /// Doesn't touch the Keychain: it's asked on every app switch, and the Keychain can show a prompt.
+    var isConfigured: Bool {
+        account != nil && (UserDefaults.standard.object(forKey: "mailEnabled") as? Bool ?? true)
+    }
+
+    func enable(account: String, password: String) {
+        Keychain.save(password, account: account)
+        self.account = account
+        lock.lock(); self.password = password; lock.unlock()
+        UserDefaults.standard.set(true, forKey: "mailEnabled")
+        start()
+    }
+
+    func disable() {
+        stop()
+        if let a = account { Keychain.delete(a) }
+        lock.lock(); password = nil; lock.unlock()
+        UserDefaults.standard.set(false, forKey: "mailEnabled")
+    }
 
     func start() {
         stop()
-        guard isConfigured else { return }
-        let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + 3, repeating: Self.interval)
-        t.setEventHandler { [weak self] in self?.check() }
-        t.resume()
-        timer = t
+        guard isConfigured, let user = account else { return }
+        lock.lock()
+        let mine = session
+        let wake = DispatchSemaphore(value: 0)
+        retryNow = wake
+        lock.unlock()
+        let filter = self.filter
         Log.write("MAIL watching \(filter.isEmpty ? "inbox" : filter)")
+        let t = Thread { [weak self] in self?.run(mine, user: user, filter: filter, wake: wake) }
+        t.name = "micropad.mail"
+        t.qualityOfService = .utility
+        t.start()
     }
 
     func stop() {
-        timer?.cancel()
-        timer = nil
-        queue.async { self.headers = [:] }
+        lock.lock()
+        session += 1
+        let c = connection
+        connection = nil
+        let wake = retryNow
+        lock.unlock()
+        c?.close()
+        wake.signal()
+    }
+
+    /// After the Mac wakes up the old connection is usually dead: open a new one right away.
+    func reconnect() {
+        lock.lock()
+        let c = connection
+        let wake = retryNow
+        lock.unlock()
+        if let c { c.close() } else { wake.signal() }
+    }
+
+    private func isCurrent(_ s: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return session == s }
+
+    private func run(_ mine: Int, user: String, filter: String, wake: DispatchSemaphore) {
+        lock.lock(); var pass = password; lock.unlock()
+        if pass == nil { pass = Keychain.read(user) }
+        guard let pass else {
+            Log.write("MAIL no password in the Keychain (or access denied): set up Gmail alerts again")
+            return
+        }
+        lock.lock(); if session == mine { password = pass }; lock.unlock()
+
+        headers = [:]
+        var lastError: String?
+        var failures = 0
+        while isCurrent(mine) {
+            do {
+                let c = try IMAPConnection(host: "imap.gmail.com")
+                defer { c.close() }
+                lock.lock()
+                let stillMine = session == mine
+                if stillMine { connection = c }
+                lock.unlock()
+                guard stillMine else { return }
+                _ = try c.command("LOGIN \(Self.quote(user)) \(Self.quote(pass))")
+                if lastError != nil { Log.write("MAIL connected again") }
+                lastError = nil
+                failures = 0
+                while isCurrent(mine) {
+                    let mails = try unread(c, filter: filter)
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.isCurrent(mine) else { return }
+                        self.onUpdate?(mails)
+                    }
+                    try c.idle(Self.interval)
+                }
+            } catch {
+                guard isCurrent(mine) else { return }
+                let text = "\(error)"
+                if text != lastError { Log.write("MAIL error: \(text)") }
+                lastError = text
+                lock.lock(); connection = nil; lock.unlock()
+                failures += 1
+                // 5 s, 10 s, 20 s… up to 5 minutes; a refused login only every 30 minutes,
+                // so Google doesn't lock the account.
+                let refused = (error as? MailError)?.isLogin ?? false
+                let pause = refused ? 1800 : min(5 * pow(2, Double(min(failures - 1, 6))), 300)
+                _ = wake.wait(timeout: .now() + pause)
+            }
+        }
+    }
+
+    private func unread(_ c: IMAPConnection, filter: String) throws -> [Mail] {
+        _ = try c.command("EXAMINE INBOX") // read-only: never marks anything as read
+        let criteria = filter.isEmpty ? "UNSEEN" : "UNSEEN X-GM-RAW \(Self.quote(filter))"
+        let uids = Self.parseSearch(try c.command("UID SEARCH \(criteria)"))
+        let missing = uids.suffix(20).filter { headers[$0] == nil }
+        if !missing.isEmpty {
+            let list = missing.map(String.init).joined(separator: ",")
+            let lines = try c.command("UID FETCH \(list) (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+            for m in Self.parseHeaders(lines) { headers[m.uid] = m }
+        }
+        headers = headers.filter { uids.contains($0.key) }
+        return uids.map { headers[$0] ?? Mail(uid: $0, from: "", subject: "") }
     }
 
     /// Tries the login once; the answer is nil when it works, otherwise the reason.
@@ -65,43 +169,19 @@ final class MailWatcher {
         }
     }
 
-    private func check() {
-        guard let user = account, let pass = Keychain.read(user) else { return }
-        do {
-            let c = try IMAPConnection(host: "imap.gmail.com")
-            defer { c.close() }
-            _ = try c.command("LOGIN \(Self.quote(user)) \(Self.quote(pass))")
-            _ = try c.command("EXAMINE INBOX") // read-only: never marks anything as read
-            let criteria = filter.isEmpty ? "UNSEEN" : "UNSEEN X-GM-RAW \(Self.quote(filter))"
-            let found = try c.command("UID SEARCH \(criteria)")
-            let uids = found.filter { $0.hasPrefix("* SEARCH") }
-                .flatMap { $0.dropFirst(8).split(separator: " ").compactMap { Int($0) } }
-                .sorted()
-            let missing = uids.suffix(20).filter { headers[$0] == nil }
-            if !missing.isEmpty {
-                let list = missing.map(String.init).joined(separator: ",")
-                let lines = try c.command("UID FETCH \(list) (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
-                for m in Self.parseHeaders(lines) { headers[m.uid] = m }
-            }
-            headers = headers.filter { uids.contains($0.key) }
-            let mails = uids.map { headers[$0] ?? Mail(uid: $0, from: "", subject: "") }
-            if lastError != nil { Log.write("MAIL connected again") }
-            lastError = nil
-            DispatchQueue.main.async { self.onUpdate?(mails) }
-        } catch {
-            let text = "\(error)"
-            if text != lastError { Log.write("MAIL error: \(text)") }
-            lastError = text
-        }
-    }
-
     // MARK: Parsing
 
     static func quote(_ s: String) -> String {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
-    private static func parseHeaders(_ lines: [String]) -> [Mail] {
+    static func parseSearch(_ lines: [String]) -> [Int] {
+        lines.filter { $0.hasPrefix("* SEARCH") }
+            .flatMap { $0.dropFirst(8).split(separator: " ").compactMap { Int($0) } }
+            .sorted()
+    }
+
+    static func parseHeaders(_ lines: [String]) -> [Mail] {
         var result: [Mail] = []
         var uid: Int?
         var from = "", subject = ""
@@ -180,95 +260,6 @@ final class MailWatcher {
         }
         out += ns.substring(from: pos)
         return out
-    }
-}
-
-// MARK: - A tiny blocking IMAP client (used on a background queue only)
-
-enum MailError: Error, CustomStringConvertible {
-    case timeout, closed, server(String)
-    var description: String {
-        switch self {
-        case .timeout: return "no answer from Gmail (network?)"
-        case .closed: return "connection closed"
-        case .server(let s): return s.contains("AUTHENTICATIONFAILED") || s.lowercased().contains("invalid credentials")
-            ? "wrong address or app password" : s
-        }
-    }
-}
-
-private final class IMAPConnection {
-    private let conn: NWConnection
-    private let io = DispatchQueue(label: "micropad.imap")
-    private var buffer = Data()
-    private var tag = 0
-
-    init(host: String) throws {
-        conn = NWConnection(host: NWEndpoint.Host(host), port: 993, using: .tls)
-        let ready = DispatchSemaphore(value: 0)
-        var failure: Error?
-        conn.stateUpdateHandler = { state in
-            switch state {
-            case .ready: ready.signal()
-            case .failed(let e), .waiting(let e): failure = e; ready.signal()
-            default: break
-            }
-        }
-        conn.start(queue: io)
-        if ready.wait(timeout: .now() + 15) == .timedOut { conn.cancel(); throw MailError.timeout }
-        conn.stateUpdateHandler = nil
-        if let failure { conn.cancel(); throw failure }
-        _ = try readLine() // greeting
-    }
-
-    func command(_ text: String) throws -> [String] {
-        tag += 1
-        let t = "A\(tag)"
-        try send(t + " " + text + "\r\n")
-        var lines: [String] = []
-        while true {
-            let line = try readLine()
-            if line.hasPrefix(t + " ") {
-                let status = line.dropFirst(t.count + 1)
-                if status.hasPrefix("OK") { return lines }
-                throw MailError.server(String(status))
-            }
-            lines.append(line)
-        }
-    }
-
-    func close() {
-        try? send("Z LOGOUT\r\n")
-        conn.cancel()
-    }
-
-    private func send(_ s: String) throws {
-        let done = DispatchSemaphore(value: 0)
-        var failure: Error?
-        conn.send(content: Data(s.utf8), completion: .contentProcessed { e in failure = e; done.signal() })
-        if done.wait(timeout: .now() + 15) == .timedOut { throw MailError.timeout }
-        if let failure { throw failure }
-    }
-
-    private func readLine() throws -> String {
-        let crlf = Data("\r\n".utf8)
-        while true {
-            if let r = buffer.range(of: crlf) {
-                let line = buffer[buffer.startIndex..<r.lowerBound]
-                buffer.removeSubrange(buffer.startIndex..<r.upperBound)
-                return String(decoding: line, as: UTF8.self)
-            }
-            let got = DispatchSemaphore(value: 0)
-            var chunk: Data?
-            var failure: Error?
-            var ended = false
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, complete, error in
-                chunk = data; failure = error; ended = complete; got.signal()
-            }
-            if got.wait(timeout: .now() + 20) == .timedOut { throw MailError.timeout }
-            if let failure { throw failure }
-            if let chunk, !chunk.isEmpty { buffer.append(chunk) } else if ended { throw MailError.closed }
-        }
     }
 }
 

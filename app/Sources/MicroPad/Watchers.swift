@@ -80,11 +80,11 @@ final class ReplyWatcher {
     private static let excludedWords = ["dettatura", "dictation", "registrazione", "recording", "vocale", "voice",
                                         "caricamento", "loading", "download"]
     /// Message actions that appear under the last reply only once it's complete
-    /// ("Retry", "Read aloud", "Copy message"…): positive proof the reply finished.
+    /// ("Retry", "Read aloud"…): positive proof the reply finished. "Copy message" doesn't count:
+    /// your own messages have it too.
     /// "Send" is not enough: during multi-step replies (tool use) the Stop button disappears
     /// for a few seconds between steps and "Send message" shows up meanwhile.
-    private static let doneWords = ["riprova", "retry", "rigenera", "regenerate", "leggi ad alta voce", "read aloud",
-                                    "copia messaggio", "copy message"]
+    private static let doneWords = ["riprova", "retry", "rigenera", "regenerate", "leggi ad alta voce", "read aloud"]
     /// Buttons of a permission request ("Allow once", "Deny"…): the app is waiting for you.
     private static let permissionWords = ["consenti", "allow", "approva", "approve"]
     private var asking: [String: Bool] = [:]
@@ -150,13 +150,55 @@ final class ReplyWatcher {
     private var lastFront: [String: Date] = [:]
     static let afterLeaving: TimeInterval = 20
 
+    private var lastPid: [String: pid_t] = [:]
+
+    private func forget(_ id: String) {
+        generating[id] = nil
+        idleStreak[id] = nil
+        doneStreak[id] = nil
+        asking[id] = nil
+        stopElement[id] = nil
+        inputArea[id] = nil
+        actionsAtStart[id] = nil
+        enhancedAsked.remove(id)
+    }
+
+    // Reply actions ("Retry", "Read aloud") on screen while the reply is being written. Once it's
+    // complete it gets its own, so there is one more: proof that doesn't need the long wait.
+    // -1 = couldn't count them, so only the long wait is used.
+    private var actionsAtStart: [String: Int] = [:]
+
+    private func replyActions(_ app: AXUIElement) -> (count: Int, complete: Bool) {
+        var n = 0
+        let roots = windows(of: app)
+        let complete = !roots.isEmpty && AX.walk(roots, limit: 30000, deadline: Date().addingTimeInterval(1.2), reversed: true) { el in
+            if let label = self.buttonLabel(el), Self.isDone(label) { n += 1 }
+            return false
+        }
+        return (n, complete)
+    }
+
+    /// Windows on the current desktop, plus the main/focused window wherever it is.
+    private func windows(of app: AXUIElement) -> [AXUIElement] {
+        var roots = AX.windows(app)
+        for attr in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
+            if let w = AX.attr(app, attr as String), CFGetTypeID(w) == AXUIElementGetTypeID() {
+                let win = w as! AXUIElement // swiftlint:disable:this force_cast
+                if !roots.contains(where: { CFEqual($0, win) }) { roots.append(win) }
+            }
+        }
+        return roots
+    }
+
     private func tick(_ running: [(String, pid_t)], front: String?) {
         if let front { lastFront[front] = Date() }
         guard AXIsProcessTrusted() else { return }
         let runningIDs = Set(running.map { $0.0 })
-        for id in generating.keys where !runningIDs.contains(id) {
-            generating[id] = nil
-            idleStreak[id] = nil
+        for id in generating.keys where !runningIDs.contains(id) { forget(id) }
+        // The app was restarted: what we knew about its window is no longer valid.
+        for (id, pid) in running where lastPid[id] != pid {
+            if lastPid[id] != nil { forget(id) }
+            lastPid[id] = pid
         }
         let recentlySwitched = Date().timeIntervalSince(lastSwitch) < Self.switchGrace
         tickCount += 1
@@ -201,6 +243,7 @@ final class ReplyWatcher {
                 idleStreak[id] = 0
                 stopElement[id] = nil
                 inputArea[id] = nil
+                actionsAtStart[id] = nil
                 let blind = Date().timeIntervalSince(wasVisibleAt) > 3
                 if front == id && blind {
                     Log.write("REPLY \(id) writing=false (\(how)) — no alert: app was not visible until now")
@@ -210,7 +253,11 @@ final class ReplyWatcher {
                 }
             }
 
-            if scan.stop != true, scan.done, generating[id] == true, !recentlySwitched {
+            var proof = false
+            if scan.stop == false, generating[id] == true, !recentlySwitched, let before = actionsAtStart[id], before >= 0 {
+                proof = replyActions(app).count > before
+            }
+            if proof {
                 let n = (doneStreak[id] ?? 0) + 1
                 doneStreak[id] = n
                 if n >= Self.doneChecksNeeded {
@@ -223,7 +270,13 @@ final class ReplyWatcher {
             }
             switch scan.stop {
             case .some(true):
-                if generating[id] != true { Log.write("REPLY \(id) writing=true") }
+                if generating[id] != true {
+                    Log.write("REPLY \(id) writing=true")
+                } else if actionsAtStart[id] == nil {
+                    let now = replyActions(app)
+                    actionsAtStart[id] = now.complete ? now.count : -1
+                    Log.write("REPLY \(id) reply actions on screen: \(now.complete ? "\(now.count)" : "unknown")")
+                }
                 generating[id] = true
                 idleStreak[id] = 0
             case .some(false) where generating[id] == true && !recentlySwitched:
@@ -266,9 +319,9 @@ final class ReplyWatcher {
         return true
     }
 
-    private func isDone(_ label: String) -> Bool {
+    static func isDone(_ label: String) -> Bool {
         let l = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return Self.doneWords.contains(where: { l.hasPrefix($0) })
+        return doneWords.contains(where: { l.hasPrefix($0) })
     }
 
     /// stop: true = Stop button visible, false = surely not there, nil = couldn't tell.
@@ -293,7 +346,7 @@ final class ReplyWatcher {
             guard let label = self.buttonLabel(el) else { return false }
             if !label.isEmpty && seen.count < 40 && !seen.contains(label) { seen.append(label) }
             if self.isStop(label) { found = true; foundElement = el; return true }
-            if self.isDone(label) { done = true }
+            if Self.isDone(label) { done = true }
             if self.isAsking(label) { asking = true }
             return false
         }
@@ -324,14 +377,7 @@ final class ReplyWatcher {
         }
         var complete = false
         if !found {
-            // Windows on the current desktop, plus the main/focused window wherever it is.
-            var roots = AX.windows(app)
-            for attr in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
-                if let w = AX.attr(app, attr as String), CFGetTypeID(w) == AXUIElementGetTypeID() {
-                    let win = w as! AXUIElement // swiftlint:disable:this force_cast
-                    if !roots.contains(where: { CFEqual($0, win) }) { roots.append(win) }
-                }
-            }
+            let roots = windows(of: app)
             complete = !roots.isEmpty && AX.walk(roots, limit: 30000, deadline: Date().addingTimeInterval(1.2),
                                                   reversed: true, visit: check)
         }
@@ -354,7 +400,7 @@ final class ReplyWatcher {
         let key = "\(id)-\(found)"
         if Date().timeIntervalSince(lastDump[key] ?? .distantPast) > 30 {
             lastDump[key] = Date()
-            Log.write("REPLY buttons seen in \(id) (stop=\(found), complete=\(complete)): \(seen.joined(separator: " | "))")
+            Log.write("REPLY buttons seen in \(id) (stop=\(found), complete=\(complete)): \(Log.detailed ? seen.joined(separator: " | ") : "\(seen.count)")")
         }
         if found { return (true, false, false) }
         return (complete ? false : nil, done, asking)
@@ -366,6 +412,8 @@ final class ReplyWatcher {
 /// Reads notification banners as they appear on screen (macOS Notification Center).
 final class NotificationWatcher {
     var onBanner: ((String) -> Void)?
+    /// Main thread. False = nothing to do: notifications come from the database.
+    var isNeeded: () -> Bool = { true }
 
     private let queue = DispatchQueue(label: "micropad.notifications", qos: .utility)
     private var visible: Set<String> = []
@@ -374,7 +422,7 @@ final class NotificationWatcher {
 
     func start() {
         timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in
-            guard let self,
+            guard let self, self.isNeeded(),
                   let nc = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui").first
             else { return }
             let pid = nc.processIdentifier
@@ -403,7 +451,7 @@ final class NotificationWatcher {
         visible = current
         // On the first pass, ignore what's already on screen (widgets, old banners).
         if firstTick { firstTick = false; return }
-        for t in new { Log.write("NOTIFICATION seen: \(t)") }
+        for t in new { Log.write("NOTIFICATION seen: \(Log.private(t))") }
         guard !new.isEmpty else { return }
         DispatchQueue.main.async {
             for text in new { self.onBanner?(text) }
@@ -528,7 +576,7 @@ final class TabTitleWatcher {
         DispatchQueue.main.async { self.onTick?(all, activeTitle) }
 
         var increased: [String] = []
-        if Set(seen.keys) != Set(counts.keys) { Log.write("TABS with counter: \(seen.map { "\($0.key)=\($0.value)" }.joined(separator: " | "))") }
+        if Set(seen.keys) != Set(counts.keys) { Log.write("TABS with counter: \(seen.map { "\(Log.private($0.key))=\($0.value)" }.joined(separator: " | "))") }
         for (key, n) in seen {
             if let old = counts[key], n > old, let t = titles[key] { increased.append(t) }
         }

@@ -25,6 +25,8 @@ final class PadDevice {
 
     var onConnect: (() -> Void)?
     var onDisconnect: (() -> Void)?
+    /// The app was stuck long enough for the pad to fall back to standalone mode: send the lights again.
+    var onResume: (() -> Void)?
     var onKey: ((Int, Bool) -> Void)?
     var onEncoder: ((Int, Bool) -> Void)?
 
@@ -58,7 +60,8 @@ final class PadDevice {
             Unmanaged<PadDevice>.fromOpaque(context).takeUnretainedValue().detach(device)
         }, context)
 
-        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        // Common modes: keep working while a menu is open, a dialog is up or a slider is being dragged.
+        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
     }
 
@@ -76,10 +79,24 @@ final class PadDevice {
 
         send([Cmd.ping])
         heartbeat?.invalidate()
-        heartbeat = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.send([Cmd.ping])
-        }
+        lastBeat = ProcessInfo.processInfo.systemUptime
+        heartbeat = Timer.common(every: 1.0) { [weak self] _ in self?.beat() }
         onConnect?()
+    }
+
+    private var lastBeat: TimeInterval = 0
+    /// The firmware gives up on the app after 3 s without a ping.
+    private static let hostTimeout: TimeInterval = 2.8
+
+    private func beat() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let gap = now - lastBeat
+        lastBeat = now
+        send([Cmd.ping])
+        if gap > Self.hostTimeout {
+            Log.write(String(format: "PAD no heartbeat for %.1f s: sending the lights again", gap))
+            onResume?()
+        }
     }
 
     private func detach(_ dev: IOHIDDevice) {
@@ -145,4 +162,14 @@ final class PadDevice {
     /// The Mac is going to sleep: LEDs off and kept off by the firmware until a key press or wake.
     func sleep() { send([Cmd.sleep]) }
     func wake() { send([Cmd.wake]) }
+}
+
+extension Timer {
+    /// A repeating timer that also fires while a menu is open, a dialog is up or a control is being
+    /// dragged (`scheduledTimer` stops in those moments).
+    static func common(every seconds: TimeInterval, _ block: @escaping (Timer) -> Void) -> Timer {
+        let t = Timer(timeInterval: seconds, repeats: true, block: block)
+        RunLoop.main.add(t, forMode: .common)
+        return t
+    }
 }

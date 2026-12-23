@@ -1,6 +1,7 @@
 import Foundation
 
-/// Diagnostic log: ~/Library/Logs/MicroPad/micropad.log (max ~1 MB, then it starts over).
+/// Diagnostic log: ~/Library/Logs/MicroPad/micropad.log (max ~1 MB, plus the previous one).
+/// Never write names, subjects or message text here: use `private` for those.
 enum Log {
     static let url: URL = {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/MicroPad", isDirectory: true)
@@ -20,7 +21,9 @@ enum Log {
             let data = Data(line.utf8)
             if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                let size = attrs[.size] as? Int, size > 1_000_000 {
-                try? FileManager.default.removeItem(at: url)
+                let old = url.deletingPathExtension().appendingPathExtension("old.log")
+                try? FileManager.default.removeItem(at: old)
+                try? FileManager.default.moveItem(at: url, to: old)
             }
             if let h = try? FileHandle(forWritingTo: url) {
                 h.seekToEndOfFile()
@@ -31,4 +34,14 @@ enum Log {
             }
         }
     }
+
+    /// Off by default. When on, the log also gets titles and texts (mail subjects, notifications,
+    /// chat names), which help when something isn't recognized.
+    static var detailed: Bool {
+        get { UserDefaults.standard.bool(forKey: "detailedLog") }
+        set { UserDefaults.standard.set(newValue, forKey: "detailedLog") }
+    }
+
+    /// Text that may be personal: hidden unless the detailed log is on.
+    static func `private`(_ text: String) -> String { detailed ? text : "(\(text.count) characters)" }
 }

@@ -1,0 +1,38 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests
+        run: swift test --package-path app
+      - name: Install twice (the signature must stay the same)
+        run: |
+          # A throwaway keychain that codesign can use without a prompt.
+          K="$RUNNER_TEMP/test.keychain-db"
+          security create-keychain -p test "$K"
+          security set-keychain-settings "$K"
+          security unlock-keychain -p test "$K"
+          security list-keychains -d user -s "$K" $(security list-keychains -d user | tr -d '"')
+          export MICROPAD_KEYCHAIN="$K"
+          ./install-app.command </dev/null || true
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k test "$K" >/dev/null
+          ./install-app.command </dev/null
+          codesign -d -r- /Applications/MicroPad.app 2>&1 | tee one.txt
+          echo '// changed' >> app/Sources/MicroPad/main.swift
+          echo 'let ciMarker = 1' >> app/Sources/MicroPad/Log.swift
+          ./install-app.command </dev/null | tee second.txt
+          codesign -d -r- /Applications/MicroPad.app 2>&1 | tee two.txt
+          codesign --verify --strict /Applications/MicroPad.app
+          diff one.txt two.txt
+          grep -q "certificate" two.txt
+          grep -q "Same signature" second.txt

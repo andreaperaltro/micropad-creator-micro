@@ -14,6 +14,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshStatus()
 
         if !controller.accessibilityOK { controller.requestAccessibility() }
+        if let problem = controller.store.problem {
+            let alert = NSAlert()
+            alert.messageText = "MicroPad settings"
+            alert.informativeText = problem
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
 
         // First launch: open the editor and enable launch at login.
         if !UserDefaults.standard.bool(forKey: "launchedBefore") {
@@ -33,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        controller.pad.release()
+        controller.shutDown()
     }
 
     // MARK: Menu bar
@@ -55,6 +62,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Open editor…", #selector(openEditorAction), "e"))
         menu.addItem(item("Test flash", #selector(testFlash), ""))
+        if !controller.pendingAlerts.isEmpty {
+            menu.addItem(item("Dismiss alerts (\(controller.pendingAlerts.count))", #selector(dismissAlerts), ""))
+        }
+        let clears = item("Any pad key dismisses alerts", #selector(toggleKeyClears), "")
+        clears.state = controller.keyClearsAlerts ? .on : .off
+        menu.addItem(clears)
         let keys = item("Key LEDs", #selector(toggleKeyLEDs), "")
         keys.state = controller.keyLEDs ? .on : .off
         menu.addItem(keys)
@@ -70,6 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let login = item("Launch at login", #selector(toggleLogin), "")
         login.state = controller.launchAtLogin ? .on : .off
         menu.addItem(login)
+        let detail = item("Detailed log (includes titles and texts)", #selector(toggleDetailedLog), "")
+        detail.state = Log.detailed ? .on : .off
+        menu.addItem(detail)
         if !controller.notificationDB.readable {
             menu.addItem(item("⚠︎ Allow reading notifications…", #selector(openFullDiskAccess), ""))
         }
@@ -96,6 +112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func setupMail() { controller.setupMail() }
     @objc private func openFullDiskAccess() { controller.openFullDiskAccessSettings() }
     @objc private func toggleOverlayKey() { controller.overlayKey.toggle() }
+    @objc private func dismissAlerts() { controller.clearAlerts("dismissed from the menu") }
+    @objc private func toggleKeyClears() { controller.keyClearsAlerts.toggle() }
+    @objc private func toggleDetailedLog() { Log.detailed.toggle(); refreshStatus() }
     @objc private func toggleLogin() { controller.launchAtLogin.toggle() }
     @objc private func openAccessibility() { controller.requestAccessibility(); controller.openAccessibilitySettings() }
     @objc private func quit() { NSApp.terminate(nil) }

@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(name: "MicroPad", path: "Sources/MicroPad",
-                          linkerSettings: [.linkedLibrary("sqlite3")])
+                          linkerSettings: [.linkedLibrary("sqlite3")]),
+        .testTarget(name: "MicroPadTests", dependencies: ["MicroPad"], path: "Tests/MicroPadTests")
     ]
 )

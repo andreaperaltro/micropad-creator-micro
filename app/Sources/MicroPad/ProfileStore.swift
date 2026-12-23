@@ -10,40 +10,37 @@ final class ProfileStore: ObservableObject {
     private var globalSaver: AnyCancellable?
     private var alertSaver: AnyCancellable?
 
-    static var fileURL: URL {
+    static var fileURL: URL { files.url("profiles") }
+
+    private static let files: SafeStore = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MicroPad", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("profiles.json")
-    }
+        return SafeStore(folder: dir)
+    }()
+    private static let names = ["profiles", "globals", "alerts"]
 
-    static var alertsURL: URL {
-        fileURL.deletingLastPathComponent().appendingPathComponent("alerts.json")
-    }
-
-    static var globalsURL: URL {
-        fileURL.deletingLastPathComponent().appendingPathComponent("globals.json")
-    }
+    /// Set when a file couldn't be read at launch, to tell the user.
+    private(set) var problem: String?
 
     init() {
-        if let data = try? Data(contentsOf: Self.globalsURL),
-           let loaded = try? JSONDecoder().decode(GlobalSlots.self, from: data) {
-            globals = loaded
-        } else {
-            globals = GlobalSlots()
+        let files = Self.files
+        var problems: [String] = []
+        func load<T: Decodable>(_ type: T.Type, _ name: String, valid: (T) -> Bool = { _ in true }) -> T? {
+            let (value, outcome) = files.load(type, name, valid: valid)
+            switch outcome {
+            case .loaded, .missing: break
+            case .restored: problems.append("\(name).json was damaged: the latest backup is in use.")
+            case .unreadable: problems.append("\(name).json was damaged and there is no backup: default settings are in use.")
+            }
+            if outcome != .loaded { Log.write("CONFIG \(name): \(outcome)") }
+            return value
         }
-        if let data = try? Data(contentsOf: Self.alertsURL),
-           let loaded = try? JSONDecoder().decode([AlertRule].self, from: data) {
-            alerts = loaded
-        } else {
-            alerts = AlertRule.defaults
-        }
-        if let data = try? Data(contentsOf: Self.fileURL),
-           let loaded = try? JSONDecoder().decode([Profile].self, from: data),
-           !loaded.isEmpty {
-            profiles = loaded
-        } else {
-            profiles = DefaultProfiles.all()
+        globals = load(GlobalSlots.self, "globals") ?? GlobalSlots()
+        alerts = load([AlertRule].self, "alerts") ?? AlertRule.defaults
+        profiles = load([Profile].self, "profiles", valid: { !$0.isEmpty }) ?? DefaultProfiles.all()
+        if !problems.isEmpty {
+            problem = problems.joined(separator: "\n") + "\n\nThe damaged file was kept next to it, in the MicroPad settings folder."
         }
         if !profiles.contains(where: { $0.isBase }) {
             profiles.insert(DefaultProfiles.all()[0], at: 0)
@@ -61,19 +58,19 @@ final class ProfileStore: ObservableObject {
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.save() }
         save()
+        backup()
     }
 
+    /// Dated copies in Backups/, made at launch and before a reset.
+    func backup() { Self.names.forEach(Self.files.backup) }
+
     func save() {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(profiles) {
-            try? data.write(to: Self.fileURL, options: .atomic)
-        }
-        if let data = try? enc.encode(globals) {
-            try? data.write(to: Self.globalsURL, options: .atomic)
-        }
-        if let data = try? enc.encode(alerts) {
-            try? data.write(to: Self.alertsURL, options: .atomic)
+        do {
+            try Self.files.save(profiles, "profiles")
+            try Self.files.save(globals, "globals")
+            try Self.files.save(alerts, "alerts")
+        } catch {
+            Log.write("CONFIG can't save: \(error.localizedDescription)")
         }
     }
 
@@ -112,6 +109,8 @@ final class ProfileStore: ObservableObject {
     }
 
     func resetToDefaults() {
+        save()
+        backup()
         profiles = DefaultProfiles.all()
     }
 }
