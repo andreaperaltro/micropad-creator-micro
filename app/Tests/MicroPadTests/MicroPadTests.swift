@@ -1,3 +1,4 @@
+import AppKit
 import Network
 import XCTest
 @testable import MicroPad
@@ -80,6 +81,7 @@ final class ParsingTests: XCTestCase {
 final class TimerTests: XCTestCase {
     /// The heartbeat must keep going while a menu or a dialog is open.
     func testCommonTimerFiresInMenusAndDialogs() {
+        _ = NSApplication.shared // like the app: AppKit makes menus and dialogs "common" modes
         var n = 0
         let t = Timer.common(every: 0.02) { _ in n += 1 }
         for mode in [RunLoop.Mode.eventTracking, .modalPanel] {
