@@ -89,7 +89,7 @@ final class ReplyWatcher {
     private static let permissionWords = ["consenti", "allow", "approva", "approve"]
     private var asking: [String: Bool] = [:]
     /// Checks in a row that must show the proof before alerting (0.5 s apart).
-    private static let doneChecksNeeded = 2
+    private static let doneChecksNeeded = 3
     /// Seconds after an app or desktop switch during which "reply finished" is not trusted:
     /// apps briefly stop exposing their UI while they're being switched away from.
     private static let switchGrace: TimeInterval = 1.5
@@ -160,22 +160,32 @@ final class ReplyWatcher {
         stopElement[id] = nil
         inputArea[id] = nil
         actionsAtStart[id] = nil
-        enhancedAsked.remove(id)
+        enhancedAsked[id] = nil
+        contentSeen.remove(id)
+        stepWait[id] = nil
     }
 
     // Reply actions ("Retry", "Read aloud") on screen while the reply is being written. Once it's
-    // complete it gets its own, so there is one more: proof that doesn't need the long wait.
-    // -1 = couldn't count them, so only the long wait is used.
-    private var actionsAtStart: [String: Int] = [:]
+    // complete it gets its own, which weren't there before: proof that doesn't need the long wait.
+    // Missing = not counted yet or not possible, so only the long wait is used.
+    private var actionsAtStart: [String: [AXUIElement]] = [:]
+    /// Checks spent waiting for a single step ("Stop: command…") while the main Stop button is gone.
+    private var stepWait: [String: Int] = [:]
+    private static let maxStepWait = 120 // 1 minute: a background job can outlive the reply
 
-    private func replyActions(_ app: AXUIElement) -> (count: Int, complete: Bool) {
-        var n = 0
+    /// The reply actions in the window, and whether any Stop button is there.
+    private func replyActions(_ app: AXUIElement, _ id: String) -> (actions: [AXUIElement], stop: Bool, complete: Bool) {
+        var found: [AXUIElement] = []
+        var stop = false
         let roots = windows(of: app)
         let complete = !roots.isEmpty && AX.walk(roots, limit: 30000, deadline: Date().addingTimeInterval(1.2), reversed: true) { el in
-            if let label = self.buttonLabel(el), Self.isDone(label) { n += 1 }
+            if let label = self.buttonLabel(el) {
+                if Self.isDone(label, app: id) { found.append(el) }
+                if self.isStop(label) { stop = true }
+            }
             return false
         }
-        return (n, complete)
+        return (found, stop, complete)
     }
 
     /// Windows on the current desktop, plus the main/focused window wherever it is.
@@ -216,7 +226,8 @@ final class ReplyWatcher {
             // A reply can only start after you write in the app, so the expensive full-window scan
             // is needed only for the app in front or one that's already writing; for the others a
             // quick look at the area around the chat input (if known) is enough.
-            let fullScan = front == id || generating[id] == true || justLeft
+            // Its content hasn't shown up yet (just opened): keep looking, so it's asked for in time.
+            let fullScan = front == id || generating[id] == true || justLeft || !contentSeen.contains(id)
             if !fullScan && inputArea[id] == nil { continue }
             let wasVisibleAt = lastConclusive[id] ?? .distantPast
             let scan = hasStopButton(app, id: id, fullScan: fullScan)
@@ -254,8 +265,19 @@ final class ReplyWatcher {
             }
 
             var proof = false
-            if scan.stop == false, generating[id] == true, !recentlySwitched, let before = actionsAtStart[id], before >= 0 {
-                proof = replyActions(app).count > before
+            if scan.stop == false, generating[id] == true, !recentlySwitched {
+                let now = replyActions(app, id)
+                if now.stop, (stepWait[id] ?? 0) < Self.maxStepWait {
+                    // The main Stop button turns into Send while you type a message, but a step is
+                    // still running: not finished.
+                    stepWait[id] = (stepWait[id] ?? 0) + 1
+                    idleStreak[id] = 0
+                    doneStreak[id] = 0
+                    continue
+                }
+                if let before = actionsAtStart[id] {
+                    proof = now.actions.contains { a in !before.contains { CFEqual($0, a) } }
+                }
             }
             if proof {
                 let n = (doneStreak[id] ?? 0) + 1
@@ -273,12 +295,13 @@ final class ReplyWatcher {
                 if generating[id] != true {
                     Log.write("REPLY \(id) writing=true")
                 } else if actionsAtStart[id] == nil {
-                    let now = replyActions(app)
-                    actionsAtStart[id] = now.complete ? now.count : -1
-                    Log.write("REPLY \(id) reply actions on screen: \(now.complete ? "\(now.count)" : "unknown")")
+                    let now = replyActions(app, id)
+                    if now.complete { actionsAtStart[id] = now.actions }
+                    Log.write("REPLY \(id) reply actions on screen: \(now.complete ? "\(now.actions.count)" : "unknown")")
                 }
                 generating[id] = true
                 idleStreak[id] = 0
+                stepWait[id] = 0
             case .some(false) where generating[id] == true && !recentlySwitched:
                 let n = (idleStreak[id] ?? 0) + 1
                 idleStreak[id] = n
@@ -319,8 +342,10 @@ final class ReplyWatcher {
         return true
     }
 
-    static func isDone(_ label: String) -> Bool {
+    static func isDone(_ label: String, app: String = "") -> Bool {
         let l = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // In ChatGPT a finished reply has a plain "Copy" (your messages have "Copy message").
+        if app == KeepAwake.bundleID, ["copia", "copy", "copia copia", "copy copy"].contains(l) { return true }
         return doneWords.contains(where: { l.hasPrefix($0) })
     }
 
@@ -333,7 +358,10 @@ final class ReplyWatcher {
         return Self.permissionWords.contains(where: { l.hasPrefix($0) })
     }
 
-    private var enhancedAsked: Set<String> = []
+    private var enhancedAsked: [String: Date] = [:]
+    /// Apps whose window content (not just the frame) has been visible to MicroPad.
+    private var contentSeen: Set<String> = []
+    private static let contentButtons = 5
 
     private func hasStopButton(_ app: AXUIElement, id: String, fullScan: Bool)
         -> (stop: Bool?, done: Bool, asking: Bool) {
@@ -346,7 +374,7 @@ final class ReplyWatcher {
             guard let label = self.buttonLabel(el) else { return false }
             if !label.isEmpty && seen.count < 40 && !seen.contains(label) { seen.append(label) }
             if self.isStop(label) { found = true; foundElement = el; return true }
-            if Self.isDone(label) { done = true }
+            if Self.isDone(label, app: id) { done = true }
             if self.isAsking(label) { asking = true }
             return false
         }
@@ -389,9 +417,11 @@ final class ReplyWatcher {
         }
 
         // Some Chromium apps (the newer ChatGPT app) ignore AXManualAccessibility and show an empty
-        // window. Ask again the way screen readers do.
-        if complete && seen.isEmpty && !enhancedAsked.contains(id) {
-            enhancedAsked.insert(id)
+        // window, or just its frame. Ask again the way screen readers do, until the content is there.
+        if found || seen.count >= Self.contentButtons {
+            contentSeen.insert(id)
+        } else if complete, Date().timeIntervalSince(enhancedAsked[id] ?? .distantPast) > 10 {
+            enhancedAsked[id] = Date()
             AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
             Log.write("REPLY \(id): window looks empty, asking for its content (AXEnhancedUserInterface)")
         }

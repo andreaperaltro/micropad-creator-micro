@@ -79,6 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(edge)
         menu.addItem(item("Set up edge LEDs…", #selector(setupEdge), ""))
         menu.addItem(item(controller.mailWatcher.isConfigured ? "Gmail alerts: on…" : "Set up Gmail alerts…", #selector(setupMail), ""))
+        let awake = item("Keep ChatGPT running in the background", #selector(toggleKeepAwake), "")
+        awake.state = controller.keepAwake.enabled ? .on : .off
+        menu.addItem(awake)
+        if controller.keepAwake.needsRestart {
+            menu.addItem(item("⚠︎ Reopen ChatGPT to apply it", #selector(restartChatGPT), ""))
+        }
         menu.addItem(.separator())
         let login = item("Launch at login", #selector(toggleLogin), "")
         login.state = controller.launchAtLogin ? .on : .off
@@ -115,6 +121,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func dismissAlerts() { controller.clearAlerts("dismissed from the menu") }
     @objc private func toggleKeyClears() { controller.keyClearsAlerts.toggle() }
     @objc private func toggleDetailedLog() { Log.detailed.toggle(); refreshStatus() }
+    @objc private func restartChatGPT() { controller.keepAwake.restart() }
+    @objc private func toggleKeepAwake() {
+        let awake = controller.keepAwake
+        awake.enabled.toggle()
+        guard awake.needsRestart else { return }
+        let alert = NSAlert()
+        alert.messageText = "Reopen ChatGPT now?"
+        alert.informativeText = """
+            ChatGPT pauses when its window isn't visible, so its replies can't be announced. MicroPad can \
+            open it with an option that keeps it running. From now on this happens by itself: ChatGPT \
+            closes and opens again once, right after you start it.
+            """
+        alert.addButton(withTitle: "Reopen")
+        alert.addButton(withTitle: "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn { awake.restart() }
+    }
     @objc private func toggleLogin() { controller.launchAtLogin.toggle() }
     @objc private func openAccessibility() { controller.requestAccessibility(); controller.openAccessibilitySettings() }
     @objc private func quit() { NSApp.terminate(nil) }

@@ -11,6 +11,7 @@ final class AppController: ObservableObject {
     let notificationDB = NotificationDB()
     let tabWatcher = TabTitleWatcher()
     let mailWatcher = MailWatcher()
+    let keepAwake = KeepAwake()
     private var mailFirstCheck = true
     private var mailKnown: Set<Int> = []
     private var mailNotified: Set<Int> = []
@@ -174,6 +175,8 @@ final class AppController: ObservableObject {
         tabWatcher.onIncrease = { [weak self] title in self?.tabIncreased(title) }
         tabWatcher.onTick = { [weak self] tabs, active in self?.tabsUpdated(tabs, active: active) }
         tabWatcher.start()
+        keepAwake.onChange = { [weak self] in self?.onStatusChange?() }
+        keepAwake.start()
         mailWatcher.onUpdate = { [weak self] mails in self?.mailUpdated(mails) }
         mailWatcher.start()
 

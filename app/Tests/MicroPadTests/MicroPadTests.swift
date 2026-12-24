@@ -70,11 +70,26 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(n.body, "Ciao")
     }
 
+    func testProcessArguments() throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep 5; :", "x"] + KeepAwake.options
+        try p.run()
+        defer { p.terminate() }
+        usleep(300_000)
+        XCTAssertEqual(KeepAwake.arguments(of: p.processIdentifier).last, KeepAwake.options.last)
+        XCTAssertTrue(KeepAwake.hasOptions(p.processIdentifier))
+        XCTAssertFalse(KeepAwake.hasOptions(getpid()))
+    }
+
     func testReplyActionLabels() {
         XCTAssertTrue(ReplyWatcher.isDone("Riprova Riprova"))
         XCTAssertTrue(ReplyWatcher.isDone("Read aloud"))
         XCTAssertFalse(ReplyWatcher.isDone("Copia messaggio"))
         XCTAssertFalse(ReplyWatcher.isDone("Invia messaggio"))
+        XCTAssertFalse(ReplyWatcher.isDone("Copia Copia"))
+        XCTAssertTrue(ReplyWatcher.isDone("Copia Copia", app: KeepAwake.bundleID))
+        XCTAssertFalse(ReplyWatcher.isDone("Copia messaggio Copia messaggio", app: KeepAwake.bundleID))
     }
 }
 
