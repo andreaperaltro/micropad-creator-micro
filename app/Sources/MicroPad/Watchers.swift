@@ -397,10 +397,37 @@ final class ReplyWatcher {
         return true
     }
 
+    /// Buttons next to the chat input when nothing is being written.
+    private static let composerWords = ["invia", "send", "detta", "dictate", "avvia voce", "start voice",
+                                        "avvia la modalità vocale", "use voice"]
+
+    static func isComposer(_ label: String) -> Bool {
+        let l = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return composerWords.contains(where: { l.hasPrefix($0) })
+    }
+
+    /// Climbs from one of those buttons to the smallest part that also holds the text field,
+    /// plus one level. nil if there is no text field nearby.
+    private func composerArea(around button: AXUIElement) -> AXUIElement? {
+        var node = button
+        for _ in 0..<8 {
+            guard let p = AX.parent(node) else { return nil }
+            node = p
+            var hasField = false
+            AX.walk([node], limit: 300, deadline: Date().addingTimeInterval(0.1)) { el in
+                let role = AX.string(el, kAXRoleAttribute as String)
+                hasField = role == (kAXTextAreaRole as String) || role == (kAXTextFieldRole as String)
+                return hasField
+            }
+            if hasField { return AX.parent(node) ?? node }
+        }
+        return nil
+    }
+
     static func isDone(_ label: String, app: String = "") -> Bool {
         let l = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         // In ChatGPT a finished reply has a plain "Copy" (your messages have "Copy message").
-        if app == KeepAwake.bundleID, ["copia", "copy", "copia copia", "copy copy"].contains(l) { return true }
+        if app == KeepAwake.chatGPT, ["copia", "copy", "copia copia", "copy copy"].contains(l) { return true }
         return doneWords.contains(where: { l.hasPrefix($0) })
     }
 
@@ -425,8 +452,10 @@ final class ReplyWatcher {
         var done = false
         var asking = false
         var seen: [String] = []
+        var composerButton: AXUIElement?
         let check: (AXUIElement) -> Bool = { el in
             guard let label = self.buttonLabel(el) else { return false }
+            if composerButton == nil, Self.isComposer(label) { composerButton = el }
             if !label.isEmpty && seen.count < 40 && !seen.contains(label) { seen.append(label) }
             if self.isStop(label) { found = true; foundElement = el; return true }
             if Self.isDone(label, app: id) { done = true }
@@ -470,6 +499,10 @@ final class ReplyWatcher {
             for _ in 0..<4 { if let p = AX.parent(area) { area = p } }
             inputArea[id] = area
         }
+
+        // Not writing: remember where the chat input is, so the next checks read only that part
+        // (the Stop button takes the place of Send).
+        if !found, let el = composerButton, let area = composerArea(around: el) { inputArea[id] = area }
 
         // Some Chromium apps (the newer ChatGPT app) ignore AXManualAccessibility and show an empty
         // window, or just its frame. Ask again the way screen readers do, until the content is there.

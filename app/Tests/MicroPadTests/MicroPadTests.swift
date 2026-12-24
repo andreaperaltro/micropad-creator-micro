@@ -87,9 +87,11 @@ final class ParsingTests: XCTestCase {
         XCTAssertTrue(ReplyWatcher.isDone("Read aloud"))
         XCTAssertFalse(ReplyWatcher.isDone("Copia messaggio"))
         XCTAssertFalse(ReplyWatcher.isDone("Invia messaggio"))
+        XCTAssertTrue(ReplyWatcher.isComposer("Invia messaggio Invia messaggio"))
+        XCTAssertFalse(ReplyWatcher.isComposer("Interrompi"))
         XCTAssertFalse(ReplyWatcher.isDone("Copia Copia"))
-        XCTAssertTrue(ReplyWatcher.isDone("Copia Copia", app: KeepAwake.bundleID))
-        XCTAssertFalse(ReplyWatcher.isDone("Copia messaggio Copia messaggio", app: KeepAwake.bundleID))
+        XCTAssertTrue(ReplyWatcher.isDone("Copia Copia", app: KeepAwake.chatGPT))
+        XCTAssertFalse(ReplyWatcher.isDone("Copia messaggio Copia messaggio", app: KeepAwake.chatGPT))
     }
 }
 

@@ -11,7 +11,8 @@ final class AppController: ObservableObject {
     let notificationDB = NotificationDB()
     let tabWatcher = TabTitleWatcher()
     let mailWatcher = MailWatcher()
-    let keepAwake = KeepAwake()
+    let keepAwake = [KeepAwake(bundleID: KeepAwake.chatGPT, name: "ChatGPT"),
+                     KeepAwake(bundleID: KeepAwake.claude, name: "Claude")]
     private var mailFirstCheck = true
     private var mailKnown: Set<Int> = []
     private var mailNotified: Set<Int> = []
@@ -181,8 +182,10 @@ final class AppController: ObservableObject {
             }
         }
         tabWatcher.start()
-        keepAwake.onChange = { [weak self] in self?.onStatusChange?() }
-        keepAwake.start()
+        for k in keepAwake {
+            k.onChange = { [weak self] in self?.onStatusChange?() }
+            k.start()
+        }
         mailWatcher.onUpdate = { [weak self] mails in self?.mailUpdated(mails) }
         mailWatcher.start()
 

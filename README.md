@@ -29,7 +29,7 @@ The Creator Micro ships with four layers that you switch by hand, so you always 
 - **Two encoders.** Separate actions for left/right rotation and click, per profile (brush size, zoom, undo/redo, tab switching…).
 - **Notifications on the edge LEDs.** The underglow flashes in the profile color when:
   - **Claude or ChatGPT finishes a reply.** The app finds the "Stop" button next to the chat input (English or Italian UI) and flashes as soon as the finished reply shows its own actions (Retry, Read aloud), or after about 7 seconds without the button. It keeps a close eye on the app for 20 seconds after you switch away, so a question sent just before switching is still caught. If the chat app's own notifications are on, their banners count too.
-    ChatGPT pauses when its window isn't visible (for example on another desktop) and receives the reply only when you go back. Turn on *Keep ChatGPT running in the background* in the menu to have MicroPad reopen it with Chromium's options against that (`--disable-backgrounding-occluded-windows --disable-renderer-backgrounding`) each time it starts.
+    Claude and ChatGPT pause when their window isn't visible (for example on another desktop), so the end of a reply shows up only when you go back. Turn on *Keep Claude / ChatGPT running in the background* in the menu to have MicroPad reopen the app with Chromium's options against that (`--disable-backgrounding-occluded-windows --disable-renderer-backgrounding`) each time it starts.
   - **Gmail gets new mail.** Best: *Set up Gmail alerts…* in the menu connects to Gmail over IMAP with an app password (kept in the macOS Keychain) and keeps one connection open, so new mail shows up within seconds (Primary only or the whole inbox), without marking anything as read; the alert clears itself when the mail is read anywhere. Without it, the app falls back to the unread count in the Chrome tab title.
   - **Any app sends a notification.** MicroPad reads Notification Center's own list of delivered notifications (read-only; needs Full Disk Access), so it also works with Do Not Disturb or a Focus on. Notifications from Claude or ChatGPT count as "reply ready"; for other apps, keyword rules (which can be just the app name, e.g. "WhatsApp") pick the color. Without Full Disk Access it falls back to reading banners on screen, which macOS 27 no longer allows.
   - **Anything else triggers it** through the `micropad://` URL scheme, for example Claude Code hooks, scripts or Shortcuts.
@@ -164,7 +164,7 @@ app/Sources/MicroPad/
   Model.swift            data model (profiles, actions, alert rules, pad layout)
   SafeStore.swift        JSON files with backups and recovery
   MailWatcher.swift      Gmail unread mail; IMAPConnection.swift is the small IMAP client
-  KeepAwake.swift        keeps ChatGPT running when its window is not visible
+  KeepAwake.swift        keeps Claude and ChatGPT running when not visible
   NotificationDB.swift   notifications delivered to any app
   ProfileStore.swift     JSON persistence (profiles, alerts, all-apps keys)
   EditorView.swift       SwiftUI editor
