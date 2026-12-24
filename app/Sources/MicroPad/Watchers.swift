@@ -160,6 +160,8 @@ final class ReplyWatcher {
         stopElement[id] = nil
         inputArea[id] = nil
         actionsAtStart[id] = nil
+        chatAtStart[id] = nil
+        elsewhere[id] = nil
         enhancedAsked[id] = nil
         contentSeen.remove(id)
         stepWait[id] = nil
@@ -169,8 +171,23 @@ final class ReplyWatcher {
     // complete it gets its own, which weren't there before: proof that doesn't need the long wait.
     // Missing = not counted yet or not possible, so only the long wait is used.
     private var actionsAtStart: [String: [AXUIElement]] = [:]
+    /// Title of the chat window when the reply started, to notice that another chat is now shown.
+    private var chatAtStart: [String: String] = [:]
+
+    private func chatTitle(_ app: AXUIElement) -> String? {
+        for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if let w = AX.attr(app, attr as String), CFGetTypeID(w) == AXUIElementGetTypeID() {
+                return AX.string(w as! AXUIElement, kAXTitleAttribute as String) // swiftlint:disable:this force_cast
+            }
+        }
+        return nil
+    }
+
     /// Checks spent waiting for a single step ("Stop: command…") while the main Stop button is gone.
     private var stepWait: [String: Int] = [:]
+    private var elsewhere: [String: Date] = [:]
+    private static let maxElsewhere: TimeInterval = 900
+    private static let wholeWindowEvery = 30 // 15 s
     private static let maxStepWait = 120 // 1 minute: a background job can outlive the reply
 
     /// The reply actions in the window, and whether any Stop button is there.
@@ -230,7 +247,10 @@ final class ReplyWatcher {
             let fullScan = front == id || generating[id] == true || justLeft || !contentSeen.contains(id)
             if !fullScan && inputArea[id] == nil { continue }
             let wasVisibleAt = lastConclusive[id] ?? .distantPast
-            let scan = hasStopButton(app, id: id, fullScan: fullScan)
+            // Reading the area around the input is enough (and much cheaper); now and then look at the
+            // whole window anyway, in case the app rebuilt it.
+            let wholeWindow = generating[id] != true && tickCount % Self.wholeWindowEvery == 0
+            let scan = hasStopButton(app, id: id, fullScan: fullScan, skipArea: wholeWindow && fullScan)
             if scan.stop != nil || scan.done || scan.asking { lastConclusive[id] = Date() }
 
             // Permission request: alert once when it appears; re-arm once it's gone.
@@ -247,26 +267,55 @@ final class ReplyWatcher {
                 asking[id] = false
             }
 
+            var lastProof = "?"
+
             // Reply finished: alert, unless we only found out now that you're back on the app
             // after not being able to see it (you're already looking at the answer).
             func finished(_ how: String) {
                 generating[id] = false
                 idleStreak[id] = 0
-                stopElement[id] = nil
-                inputArea[id] = nil
+                stopElement[id] = nil // the input area stays known: the next Stop button shows up there
                 actionsAtStart[id] = nil
+                chatAtStart[id] = nil
                 let blind = Date().timeIntervalSince(wasVisibleAt) > 3
                 if front == id && blind {
                     Log.write("REPLY \(id) writing=false (\(how)) — no alert: app was not visible until now")
                 } else {
-                    Log.write("REPLY \(id) writing=false (\(how))")
+                    Log.write("REPLY \(id) writing=false (\(how); reply actions \(lastProof))")
                     DispatchQueue.main.async { self.onReply?(id) }
                 }
             }
 
+            // A reply that starts in the chat now on screen replaces the one we were waiting for.
+            if scan.stop == true, let title = chatTitle(app), chatAtStart[id] != title {
+                if chatAtStart[id] != nil { Log.write("REPLY \(id) the chat on screen changed") }
+                chatAtStart[id] = title
+                actionsAtStart[id] = nil
+                elsewhere[id] = nil
+            }
             var proof = false
             if scan.stop == false, generating[id] == true, !recentlySwitched {
+                // (A chat without earlier replies is new: there the title changes because it gets its name.)
+                if let before = chatAtStart[id], let title = chatTitle(app), title != before,
+                   actionsAtStart[id]?.isEmpty == false {
+                    // Another chat is on screen: its buttons say nothing about the reply being written.
+                    if elsewhere[id] == nil {
+                        elsewhere[id] = Date()
+                        Log.write("REPLY \(id) another chat is shown: waiting")
+                    } else if Date().timeIntervalSince(elsewhere[id]!) > Self.maxElsewhere {
+                        Log.write("REPLY \(id) gave up waiting for that chat")
+                        generating[id] = false
+                        elsewhere[id] = nil
+                        actionsAtStart[id] = nil
+                        chatAtStart[id] = nil
+                    }
+                    idleStreak[id] = 0
+                    doneStreak[id] = 0
+                    continue
+                }
+                elsewhere[id] = nil
                 let now = replyActions(app, id)
+                lastProof = "\(actionsAtStart[id].map { "\($0.count)" } ?? "?")→\(now.actions.count), \(now.actions.filter { a in actionsAtStart[id]?.contains { CFEqual($0, a) } ?? false }.count) kept"
                 if now.stop, (stepWait[id] ?? 0) < Self.maxStepWait {
                     // The main Stop button turns into Send while you type a message, but a step is
                     // still running: not finished.
@@ -363,7 +412,7 @@ final class ReplyWatcher {
     private var contentSeen: Set<String> = []
     private static let contentButtons = 5
 
-    private func hasStopButton(_ app: AXUIElement, id: String, fullScan: Bool)
+    private func hasStopButton(_ app: AXUIElement, id: String, fullScan: Bool, skipArea: Bool = false)
         -> (stop: Bool?, done: Bool, asking: Bool) {
         var found = false
         var foundElement: AXUIElement?
@@ -384,7 +433,7 @@ final class ReplyWatcher {
             return (true, false, false)
         }
         // 2. The area around the chat input: look inside it (works on other desktops too).
-        if let area = inputArea[id], AX.string(area, kAXRoleAttribute as String) != nil {
+        if !skipArea, let area = inputArea[id], AX.string(area, kAXRoleAttribute as String) != nil {
             let whole = AX.walk([area], limit: 3000, deadline: Date().addingTimeInterval(0.4), reversed: true, visit: check)
             if found {
                 stopElement[id] = foundElement
