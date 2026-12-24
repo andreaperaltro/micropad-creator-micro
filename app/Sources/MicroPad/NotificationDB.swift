@@ -52,7 +52,24 @@ final class NotificationDB {
     private var loggedTables = false
     private var lastCount = Date.distantPast
 
+    /// Size and date of the files: when they haven't changed there is nothing new to read.
+    private var lastStamp = ""
+    private var lastRead = Date.distantPast
+
+    private func stamp() -> String {
+        ["", "-wal"].map { suffix in
+            var s = stat()
+            guard stat(Self.path + suffix, &s) == 0 else { return "-" }
+            return "\(s.st_size).\(s.st_mtimespec.tv_sec).\(s.st_mtimespec.tv_nsec)"
+        }.joined(separator: "|")
+    }
+
     private func check() {
+        // Read anyway every 15 s, in case a change doesn't show in the dates.
+        let now = stamp()
+        if readable, now == lastStamp, Date().timeIntervalSince(lastRead) < 15 { return }
+        lastStamp = now
+        lastRead = Date()
         let db = openDB()
         if (db != nil) != readable {
             readable = db != nil

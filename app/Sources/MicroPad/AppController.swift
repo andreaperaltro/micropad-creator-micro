@@ -174,6 +174,12 @@ final class AppController: ObservableObject {
         notificationWatcher.start()
         tabWatcher.onIncrease = { [weak self] title in self?.tabIncreased(title) }
         tabWatcher.onTick = { [weak self] tabs, active in self?.tabsUpdated(tabs, active: active) }
+        tabWatcher.isNeeded = { [weak self] in
+            guard let self else { return false }
+            return self.pendingAlerts.contains { $0.tabKeyword != nil } || self.store.alerts.contains {
+                $0.enabled && !(self.mailWatcher.isConfigured && $0.name.lowercased().contains("gmail"))
+            }
+        }
         tabWatcher.start()
         keepAwake.onChange = { [weak self] in self?.onStatusChange?() }
         keepAwake.start()
@@ -231,7 +237,7 @@ final class AppController: ObservableObject {
             activeProfileID = store.profile(for: frontBundleID).id
         }
         if let b = app?.bundleIdentifier {
-            removeAlerts(where: { $0.bundle == b }, "switched to \(b)")
+            removeAlerts(where: { $0.bundle?.caseInsensitiveCompare(b) == .orderedSame }, "switched to \(b)")
         }
         releaseAllHeld()
         let t0 = Date()
@@ -582,9 +588,11 @@ final class AppController: ObservableObject {
     }
 
     private func notificationArrived(_ n: NotificationDB.Note) {
-        guard n.bundle != Bundle.main.bundleIdentifier else { return }
-        let text = [AppInfo.name(n.bundle), n.title, n.body].filter { !$0.isEmpty }.joined(separator: " · ")
-        bannerAppeared(text, bundle: n.bundle)
+        // The database writes some identifiers in lowercase ("net.whatsapp.whatsapp"): use the app's own.
+        let id = AppInfo.url(n.bundle).flatMap { Bundle(url: $0)?.bundleIdentifier } ?? n.bundle
+        guard id != Bundle.main.bundleIdentifier else { return }
+        let text = [AppInfo.name(id), n.title, n.body].filter { !$0.isEmpty }.joined(separator: " · ")
+        bannerAppeared(text, bundle: id)
     }
 
     func openFullDiskAccessSettings() {

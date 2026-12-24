@@ -188,6 +188,8 @@ final class ReplyWatcher {
     private var elsewhere: [String: Date] = [:]
     private static let maxElsewhere: TimeInterval = 900
     private static let wholeWindowEvery = 30 // 15 s
+    private static let blindEvery = 12 // 6 s
+    private static let blindAfter: TimeInterval = 60
     private static let maxStepWait = 120 // 1 minute: a background job can outlive the reply
 
     /// The reply actions in the window, and whether any Stop button is there.
@@ -235,6 +237,10 @@ final class ReplyWatcher {
             // Apps that are writing are checked every tick, the others every 1.5 s.
             let justLeft = Date().timeIntervalSince(lastFront[id] ?? .distantPast) < Self.afterLeaving
             guard generating[id] == true || justLeft || slowTick else { continue }
+            // Writing, but nothing about it could be seen for a while (its window is out of reach):
+            // look every 6 s instead of reading everything twice a second.
+            if generating[id] == true, front != id, tickCount % Self.blindEvery != 0,
+               Date().timeIntervalSince(lastConclusive[id] ?? .distantPast) > Self.blindAfter { continue }
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.3)
             // Electron apps (like Claude) only expose web content when asked to.
@@ -589,6 +595,8 @@ final class TabTitleWatcher {
     /// of the active tab if Chrome is frontmost.
     var onTick: (([(title: String, count: Int)], String?) -> Void)?
     var bundleIDs = ["com.google.Chrome"]
+    /// Main thread. False = no alert depends on tab titles, so Chrome is left alone.
+    var isNeeded: () -> Bool = { true }
 
     private let queue = DispatchQueue(label: "micropad.tabs", qos: .utility)
     private var counts: [String: Int] = [:]
@@ -596,7 +604,7 @@ final class TabTitleWatcher {
 
     func start() {
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            guard let self else { return }
+            guard let self, self.isNeeded() else { return }
             let pids = self.bundleIDs.flatMap {
                 NSRunningApplication.runningApplications(withBundleIdentifier: $0).map(\.processIdentifier)
             }
